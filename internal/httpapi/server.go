@@ -1,3 +1,4 @@
+// Package httpapi 把内存中的会话管理器暴露成只监听本机的 HTTP 接口。
 package httpapi
 
 import (
@@ -10,14 +11,19 @@ import (
 	"agentmate/internal/service"
 )
 
+// Server 保存处理请求所需的依赖。字段名小写，所以包外不能直接读写，
+// 只能通过 New 和下面的方法使用。
 type Server struct {
 	manager *service.Manager
 	logger  *slog.Logger
 }
 
+// New 注册路由并返回 http.Handler。
+// 返回接口而不是 *Server，是因为 net/http 只要求 ServeHTTP 这一个方法；
+// 调用方不需要知道具体类型。
 func New(manager *service.Manager, logger *slog.Logger) http.Handler {
 	s := &Server{manager: manager, logger: logger}
-	mux := http.NewServeMux()
+	mux := http.NewServeMux() // ServeMux 按 URL 路径把请求分给不同处理函数。
 	mux.HandleFunc("/healthz", s.health)
 	mux.HandleFunc("/v1/events", s.events)
 	mux.HandleFunc("/v1/status", s.status)
@@ -25,6 +31,8 @@ func New(manager *service.Manager, logger *slog.Logger) http.Handler {
 	return logging(mux, logger)
 }
 
+// health 的接收者是 (s *Server)。指针接收者表示方法能访问并修改这份 Server，
+// 调用时 Go 会自动把 s.health 转成符合 HandleFunc 的函数签名。
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -35,7 +43,9 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var event model.AgentEvent
+	// MaxBytesReader 把请求体限制在 1<<20（1 MiB）。超出后 Decode 会失败，避免超大 JSON 占满内存。
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	// Decode 的参数必须是指针，json 包才能把解析结果写回 event。
 	if err := dec.Decode(&event); err != nil {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
 		return
@@ -55,6 +65,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, 200, s.manager.Snapshot())
 }
+
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", 405)
@@ -63,6 +74,8 @@ func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.manager.Snapshot().Sessions)
 }
 
+// logging 是一个中间件：接收下一个 Handler，返回包了一层日志的新 Handler。
+// HandlerFunc 让一个普通函数实现 http.Handler 接口，不必再声明一个类型。
 func logging(next http.Handler, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r)
@@ -72,8 +85,9 @@ func logging(next http.Handler, logger *slog.Logger) http.Handler {
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
+	w.WriteHeader(status) // 状态码必须在写 body 之前发出；一旦写出正文，再改头就无效了。
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+// NormalizeProvider 去掉首尾空白并转成小写，便于比较 provider 名称。
 func NormalizeProvider(value string) string { return strings.ToLower(strings.TrimSpace(value)) }

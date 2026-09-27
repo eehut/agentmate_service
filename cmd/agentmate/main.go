@@ -1,3 +1,14 @@
+// Command agentmate 是本地守护进程：收集 Codex 与 Claude Code 的生命周期 hook，
+// 并在内存里汇总各 agent 会话的当前状态。
+//
+// 子命令：
+//
+//	agentmate [daemon] [-listen addr] [-session-timeout duration]
+//	agentmate hook --provider codex|claude
+//	agentmate configure-hooks
+//
+// package main 是可执行程序的入口包。Go 规定：只有 main 包里的 main 函数
+// 会在程序启动时被调用。其他目录下的 package 都是库，不能单独运行。
 package main
 
 import (
@@ -8,6 +19,8 @@ import (
 	"os"
 	"time"
 
+	// 模块路径来自 go.mod 的 module agentmate。
+	// internal/ 前缀是 Go 的可见性约定：这个目录只能被本模块内部 import。
 	"agentmate/internal/hook"
 	"agentmate/internal/httpapi"
 	"agentmate/internal/install"
@@ -15,9 +28,12 @@ import (
 )
 
 func main() {
+	// os.Args[0] 是程序自身的路径，os.Args[1] 起才是用户传入的参数。
+	// 先判断长度再按下标取值，避免没有参数时越界。
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
 		case "hook":
+			// 切片表达式 a[2:] 表示从下标 2 到末尾，这里把子命令后面的 flag 切出去。
 			runHook(os.Args[2:])
 			return
 		case "configure-hooks":
@@ -28,20 +44,35 @@ func main() {
 			return
 		}
 	}
+	// 没写子命令，或第一个参数是 -listen 这类 flag 时，按 daemon 启动。
+	// 没有任何额外参数时 os.Args[1:] 是空切片，不会越界。
 	runDaemon(os.Args[1:])
 }
 
 func runDaemon(args []string) {
+	// flag 包默认使用进程级的全局 FlagSet。这里单独 NewFlagSet，
+	// 让 daemon 和 hook 各自解析自己的参数，互不覆盖。
+	// ExitOnError：解析失败时打印用法并以状态码 2 退出。
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
+	// String / Duration 返回的是指针 *string、*time.Duration，默认值写在第二个参数。
+	// 后面用 *listen、*timeout 解引用，拿到用户传入或默认的值。
 	listen := fs.String("listen", "127.0.0.1:8765", "listen address")
 	timeout := fs.Duration("session-timeout", 5*time.Minute, "session inactivity timeout")
-	_ = fs.Parse(args)
+	_ = fs.Parse(args) // ExitOnError 模式下解析失败会直接退出，这里的 error 到不了。
+	// slog 是标准库的结构化日志。TextHandler 把每条日志打成 "key=value" 文本。
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	// NewManager 返回 *Manager。方法定义在指针接收者上，
+	// 这样 HTTP 处理和后台扫描共享同一份会话表，而不是各自拿到一份拷贝。
 	manager := service.NewManager(*timeout, logger)
+	// chan struct{} 是只用来发信号的 channel：struct{} 不占内存，也不携带数据。
+	// 无缓冲 channel 必须有接收方才会发送成功；这里不用发送，而是靠 close 广播退出。
 	stop := make(chan struct{})
-	defer close(stop)
+	defer close(stop) // defer 把调用推迟到当前函数返回时执行，用来通知后台 goroutine 退出。
+	// go 启动一个 goroutine（由运行时调度的轻量线程）。RunExpiry 会一直循环，直到 stop 被关闭。
 	go manager.RunExpiry(stop, 30*time.Second)
 	logger.Info("agentmate daemon starting", "listen", *listen, "session_timeout", timeout.String())
+	// ListenAndServe 阻塞服务请求。第二个参数是 http.Handler，也就是路由。
+	// 它只在监听失败时返回，例如端口被占用。
 	if err := http.ListenAndServe(*listen, httpapi.New(manager, logger)); err != nil {
 		logger.Error("daemon stopped", "error", err)
 		os.Exit(1)
@@ -49,6 +80,8 @@ func runDaemon(args []string) {
 }
 
 func runHook(args []string) {
+	// ContinueOnError：解析失败时返回 error，而不是直接退出进程。
+	// hook 是被 agent 拉起来的子进程，失败时应安静结束，避免打断 agent。
 	fs := flag.NewFlagSet("hook", flag.ContinueOnError)
 	provider := fs.String("provider", "", "agent provider")
 	endpoint := fs.String("endpoint", hook.EndpointFromEnv(), "event endpoint")
@@ -59,6 +92,8 @@ func runHook(args []string) {
 		fmt.Fprintln(os.Stderr, "agentmate hook: --provider is required")
 		return
 	}
+	// os.Stdin / Stdout / Stderr 都实现了 io.Reader 或 io.Writer。
+	// 把它们传进去，是为了让 hook.Run 不直接依赖全局变量，测试时可以换成内存缓冲区。
 	if err := hook.Run(*provider, *endpoint, os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "agentmate hook:", err)
 	}
@@ -70,6 +105,8 @@ func runConfigureHooks() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	// LookPath 是变量，类型为 func(string) (string, error)，默认指向 exec.LookPath。
+	// 生产代码用它在 PATH 里找 claude / codex；测试可以换成假实现。
 	if err := install.ConfigureHooks(home, install.LookPath, "/usr/local/bin/agentmate"); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

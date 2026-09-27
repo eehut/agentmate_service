@@ -1,7 +1,12 @@
+// Package model 定义 daemon 在进程内交换的数据结构。
+// 这里没有业务逻辑，只有事件名、会话状态，以及和 JSON 互转的字段。
 package model
 
 import "time"
 
+// 事件名是 hook 或 HTTP 客户端上报的动作。
+// 同一组 const 里未写类型的常量，会沿用第一个常量的类型推断；
+// 这里每个都显式写成字符串字面量，类型就是 untyped string，赋给 string 字段即可。
 const (
 	EventStarted            = "started"
 	EventWorking            = "working"
@@ -13,6 +18,8 @@ const (
 	EventHeartbeat          = "heartbeat"
 )
 
+// 会话状态是事件被应用之后的结果。多个事件可以映射到同一个状态，
+// 例如 started 和 working 都会变成 StateWorking。
 const (
 	StateWorking            = "working"
 	StateWaitingForInput    = "waiting_for_input"
@@ -23,6 +30,9 @@ const (
 	StateOffline            = "offline"
 )
 
+// AgentEvent 是一次上报。首字母大写表示导出：其他 package 可以引用 model.AgentEvent。
+// 反引号里的 `json:"..."` 是结构体标签，encoding/json 用它决定 JSON 字段名。
+// omitempty 表示该字段为零值（空字符串、nil、时间零值）时，编码时省略这个键。
 type AgentEvent struct {
 	Provider   string         `json:"provider"`
 	SessionID  string         `json:"session_id"`
@@ -32,9 +42,10 @@ type AgentEvent struct {
 	Project    string         `json:"project,omitempty"`
 	Message    string         `json:"message,omitempty"`
 	SourceHook string         `json:"source_hook,omitempty"`
-	Payload    map[string]any `json:"payload,omitempty"`
+	Payload    map[string]any `json:"payload,omitempty"` // any 是 interface{} 的别名，这里表示任意 JSON 值。
 }
 
+// Session 是某个 provider 下一次会话的当前快照。
 type Session struct {
 	Provider       string    `json:"provider"`
 	SessionID      string    `json:"session_id"`
@@ -48,6 +59,7 @@ type Session struct {
 	LastMessage    string    `json:"last_message,omitempty"`
 }
 
+// Status 是全部会话的汇总，供 /v1/status 返回。
 type Status struct {
 	OverallState string         `json:"overall_state"`
 	Total        int            `json:"total"`
