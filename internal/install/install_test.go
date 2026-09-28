@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -17,8 +18,15 @@ func TestConfigureHooksOnlyConfiguresDetectedProviders(t *testing.T) {
 		return "", errors.New("not found")
 	}
 
-	if err := ConfigureHooks(home, lookPath, "/usr/local/bin/agentmate"); err != nil {
+	executable := filepath.Join(home, ".agentmate", "bin", "agentmate")
+	var output strings.Builder
+	if err := ConfigureHooks(home, lookPath, executable, &output); err != nil {
 		t.Fatal(err)
+	}
+	for _, expected := range []string{"Provider 检查通过：Codex", "Provider 未检测到：Claude Code", "Codex hooks 配置已写入"} {
+		if !strings.Contains(output.String(), expected) {
+			t.Errorf("progress output missing %q:\n%s", expected, output.String())
+		}
 	}
 
 	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); !os.IsNotExist(err) {
@@ -47,7 +55,7 @@ func TestConfigureHooksOnlyConfiguresDetectedProviders(t *testing.T) {
 	entry := entries[0].(map[string]any)
 	handlers := entry["hooks"].([]any)
 	command := handlers[0].(map[string]any)["command"]
-	if command != "'/usr/local/bin/agentmate' hook --provider codex" {
+	if command != "'"+executable+"' hook --provider codex" {
 		t.Fatalf("unexpected hook command: %v", command)
 	}
 }
@@ -66,8 +74,12 @@ func TestConfigureHooksRejectsInlineCodexHooksBeforeChanges(t *testing.T) {
 	lookPath := func(name string) (string, error) {
 		return "/usr/bin/" + name, nil
 	}
-	if err := ConfigureHooks(home, lookPath, "/usr/local/bin/agentmate"); err == nil {
+	var output strings.Builder
+	if err := ConfigureHooks(home, lookPath, filepath.Join(home, ".agentmate", "bin", "agentmate"), &output); err == nil {
 		t.Fatal("expected inline Codex hooks error")
+	}
+	if !strings.Contains(output.String(), "Codex 配置检查失败") {
+		t.Fatalf("expected inline hooks failure in progress output, got:\n%s", output.String())
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); !os.IsNotExist(err) {
 		t.Fatalf("Claude configuration should not be changed, err=%v", err)

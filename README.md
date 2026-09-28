@@ -8,7 +8,7 @@ AgentMate is a local Go daemon that collects Codex and Claude Code lifecycle hoo
 go build -buildvcs=false -o agentmate ./cmd/agentmate
 ```
 
-For a cross-compiled binary, set `GOOS` and `GOARCH` before building, then pass the resulting executable to the installer.
+To build for macOS, use `GOOS=darwin GOARCH=arm64` for Apple Silicon or `GOOS=darwin GOARCH=amd64` for Intel Macs. The installer also supports Linux binaries.
 
 ## Install
 
@@ -16,9 +16,9 @@ For a cross-compiled binary, set `GOOS` and `GOARCH` before building, then pass 
 ./scripts/install.sh ./agentmate
 ```
 
-The installer copies AgentMate to `/usr/local/bin/agentmate`. If `/usr/local/bin` requires root, rerun the command with `sudo`. When run through `sudo`, hook configuration is performed for the original user rather than root. Set `AGENTMATE_USER_PATH` if the user's provider binaries are not on the inherited PATH.
+The installer supports macOS and Linux and copies AgentMate to `~/.agentmate/bin/agentmate`. Run it as your regular user without `sudo`. It prints system and binary checks, detected providers, configuration backups, and hook configuration writes as it proceeds. Hooks are configured for providers found on PATH (`codex` and/or `claude`) and call the installed executable by its absolute path, so they work even when `~/.agentmate/bin` is not on PATH.
 
-The installer configures only providers found on PATH: `codex` and/or `claude`. Hooks always call `/usr/local/bin/agentmate`, so they do not depend on the build directory.
+To run `agentmate` directly from a terminal, add `~/.agentmate/bin` to your shell PATH. For example, add `export PATH="$HOME/.agentmate/bin:$PATH"` to your shell startup file.
 
 ## Run the daemon
 

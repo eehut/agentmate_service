@@ -105,11 +105,16 @@ func runConfigureHooks() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	executable, err := os.Executable()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cannot determine AgentMate executable path:", err)
+		os.Exit(1)
+	}
 	// LookPath 是变量，类型为 func(string) (string, error)，默认指向 exec.LookPath。
 	// 生产代码用它在 PATH 里找 claude / codex；测试可以换成假实现。
-	if err := install.ConfigureHooks(home, install.LookPath, "/usr/local/bin/agentmate"); err != nil {
+	if err := install.ConfigureHooks(home, install.LookPath, executable, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	fmt.Println("AgentMate hooks configured. Review and trust Codex hooks with /hooks if prompted.")
+	fmt.Println("Hooks 配置完成。如 Codex 提示，请使用 /hooks 检查并信任新增 hooks。")
 }

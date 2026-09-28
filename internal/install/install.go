@@ -5,6 +5,7 @@ package install
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,50 +19,78 @@ var LookPath = exec.LookPath
 
 // ConfigureHooks 为 home 目录下已安装的 provider 写入 hook。
 // lookPath 的类型是 func(string) (string, error)，和 exec.LookPath 的签名一致。
-// executable 是 hook 里要调用的 agentmate 绝对路径，安装后固定为 /usr/local/bin/agentmate。
-func ConfigureHooks(home string, lookPath func(string) (string, error), executable string) error {
-	_, claudeErr := lookPath("claude")
-	_, codexErr := lookPath("codex")
+// executable 是 hook 里要调用的 agentmate 绝对路径。
+func ConfigureHooks(home string, lookPath func(string) (string, error), executable string, output io.Writer) error {
+	claudePath, claudeErr := lookPath("claude")
+	codexPath, codexErr := lookPath("codex")
 	hasClaude := claudeErr == nil
 	hasCodex := codexErr == nil
+	printProviderCheck(output, "Claude Code", claudePath, hasClaude)
+	printProviderCheck(output, "Codex", codexPath, hasCodex)
 
 	if hasCodex {
 		config := filepath.Join(home, ".codex", "config.toml")
+		fmt.Fprintf(output, "检查 Codex 配置：%s\n", config)
 		if data, err := os.ReadFile(config); err == nil && strings.Contains(string(data), "[hooks") {
+			fmt.Fprintf(output, "Codex 配置检查失败：%s 已包含内联 hooks。\n", config)
 			// Codex 的 config.toml 里若已有内联 hooks，自动合并容易写坏 TOML，所以直接停下来。
 			return fmt.Errorf("Codex config.toml already contains hooks; merge the generated hooks into %s manually", config)
 		} else if err != nil && !os.IsNotExist(err) {
+			fmt.Fprintf(output, "读取 Codex 配置失败：%s。\n", config)
 			// 文件不存在是正常情况；权限错误等其他错误要返回。
 			// %w 保留原始错误，调用方可以用 errors.Is 判断。
 			return fmt.Errorf("inspect Codex config.toml: %w", err)
+		} else {
+			fmt.Fprintf(output, "Codex 配置检查通过：未发现内联 hooks（%s）。\n", config)
 		}
 	}
 
 	if hasClaude {
-		if err := installJSON(filepath.Join(home, ".claude", "settings.json"), claudeHook(executable)); err != nil {
+		path := filepath.Join(home, ".claude", "settings.json")
+		if err := installJSON(path, claudeHook(executable), "Claude Code", output); err != nil {
 			return fmt.Errorf("install Claude Code hooks: %w", err)
 		}
+	} else {
+		fmt.Fprintln(output, "跳过 Claude Code hooks：PATH 中未找到 claude。")
 	}
 	if hasCodex {
-		if err := installJSON(filepath.Join(home, ".codex", "hooks.json"), codexHook(executable)); err != nil {
+		path := filepath.Join(home, ".codex", "hooks.json")
+		if err := installJSON(path, codexHook(executable), "Codex", output); err != nil {
 			return fmt.Errorf("install Codex hooks: %w", err)
 		}
+	} else {
+		fmt.Fprintln(output, "跳过 Codex hooks：PATH 中未找到 codex。")
 	}
 	return nil
 }
 
+func printProviderCheck(output io.Writer, name, path string, found bool) {
+	if found {
+		fmt.Fprintf(output, "Provider 检查通过：%s（%s）。\n", name, path)
+	} else {
+		fmt.Fprintf(output, "Provider 未检测到：%s（PATH 中不可用）。\n", name)
+	}
+}
+
 // installJSON 把 additions 里的 hooks 合并进 path。文件已存在时先做带时间戳的备份。
-func installJSON(path string, additions map[string]any) error {
+func installJSON(path string, additions map[string]any, provider string, output io.Writer) error {
+	fmt.Fprintf(output, "准备 %s hooks 配置：%s\n", provider, path)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		fmt.Fprintf(output, "创建配置目录失败：%s。\n", filepath.Dir(path))
 		return err
 	}
 	root := map[string]any{}
 	if data, err := os.ReadFile(path); err == nil {
+		fmt.Fprintf(output, "发现已有配置：%s，将合并 hooks。\n", path)
 		if err := json.Unmarshal(data, &root); err != nil {
+			fmt.Fprintf(output, "配置解析失败：%s。\n", path)
 			return fmt.Errorf("parse %s: %w", path, err)
 		}
 	} else if !os.IsNotExist(err) {
+		fmt.Fprintf(output, "读取配置失败：%s。\n", path)
 		return err
+	} else {
+		fmt.Fprintf(output, "未发现已有配置，将创建：%s。\n", path)
 	}
 	mergeHooks(root, additions)
 	if _, err := os.Stat(path); err == nil {
@@ -72,15 +101,23 @@ func installJSON(path string, additions map[string]any) error {
 			return err
 		}
 		if err := os.WriteFile(backup, data, 0600); err != nil {
+			fmt.Fprintf(output, "创建配置备份失败：%s。\n", backup)
 			return err
 		}
+		fmt.Fprintf(output, "已创建配置备份：%s\n", backup)
 	}
 	data, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
+		fmt.Fprintf(output, "生成 %s 配置失败。\n", provider)
 		return err
 	}
 	data = append(data, '\n')
-	return os.WriteFile(path, data, 0600)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		fmt.Fprintf(output, "写入配置失败：%s。\n", path)
+		return err
+	}
+	fmt.Fprintf(output, "%s hooks 配置已写入：%s\n", provider, path)
+	return nil
 }
 
 // mergeHooks 按事件名合并 hooks 数组。相同的条目不会重复追加。
@@ -124,7 +161,7 @@ func command(executable, provider string) string {
 }
 
 // shellQuote 用单引号包住路径，避免路径中的空格被 shell 拆开。
-// 单引号本身按 POSIX 规则写成 '\'' ：先结束引号，再插入一个转义的单引号。
+// 单引号本身使用 POSIX shell 的闭引号、转义、重开引号写法。
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
 
 func claudeHook(executable string) map[string]any {
