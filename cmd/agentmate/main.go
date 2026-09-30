@@ -25,6 +25,7 @@ import (
 
 	// 模块路径来自 go.mod 的 module agentmate。
 	// internal/ 前缀是 Go 的可见性约定：这个目录只能被本模块内部 import。
+	"agentmate/internal/codexusage"
 	"agentmate/internal/hook"
 	"agentmate/internal/httpapi"
 	"agentmate/internal/install"
@@ -49,6 +50,9 @@ func main() {
 			// 切片表达式 a[2:] 表示从下标 2 到末尾，这里把子命令后面的 flag 切出去。
 			runHook(os.Args[2:])
 			return
+		case "statusline":
+			runStatusLine(os.Args[2:])
+			return
 		case "configure-hooks":
 			runConfigureHooks(os.Args[2:])
 			return
@@ -69,12 +73,14 @@ func printUsage(output *os.File) {
 Usage:
   %s [daemon] [options]
   %s hook --provider codex|claude [options]
+  %s statusline [--original command]
   %s configure-hooks [--replace-hooks]
   %s --help
 
 Commands:
   daemon           Run the local HTTP daemon (default command)
   hook             Process a provider hook event from stdin
+  statusline       Forward Claude Code context usage from stdin
   configure-hooks  Install hooks for detected providers
 
 Daemon options:
@@ -88,7 +94,7 @@ Hook options:
 
 Configure-hooks options:
   --replace-hooks   Replace existing hooks instead of merging them
-`, name, name, name, name)
+`, name, name, name, name, name)
 }
 
 func runDaemon(args []string) {
@@ -138,7 +144,10 @@ func serveDaemon(address string, timeout time.Duration, logger *slog.Logger) err
 	defer close(stop) // defer 把调用推迟到当前函数返回时执行，用来通知后台 goroutine 退出。
 	// go 启动一个 goroutine（由运行时调度的轻量线程）。RunExpiry 会一直循环，直到 stop 被关闭。
 	go manager.RunExpiry(stop, 5*time.Second)
-	server := &http.Server{Handler: httpapi.New(manager, logger)}
+	usage := codexusage.New()
+	go usage.Run(stop)
+	go codexusage.RunSessionContext(stop, manager)
+	server := &http.Server{Handler: httpapi.New(manager, logger, usage)}
 	serveErrors := make(chan error, 2)
 	go func() { serveErrors <- server.Serve(tcpListener) }()
 	go func() { serveErrors <- server.Serve(unixListener) }()
@@ -188,6 +197,18 @@ func runHook(args []string) {
 	// 把它们传进去，是为了让 hook.Run 不直接依赖全局变量，测试时可以换成内存缓冲区。
 	if err := hook.Run(*provider, *endpoint, os.Stdin, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "agentmate hook:", err)
+	}
+}
+
+func runStatusLine(args []string) {
+	fs := flag.NewFlagSet("statusline", flag.ContinueOnError)
+	original := fs.String("original", "", "previous status-line command")
+	endpoint := fs.String("endpoint", hook.EndpointFromEnv(), "event endpoint")
+	if fs.Parse(args) != nil {
+		return
+	}
+	if err := hook.RunStatusLine(*endpoint, *original, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		fmt.Fprintln(os.Stderr, "agentmate statusline:", err)
 	}
 }
 

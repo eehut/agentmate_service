@@ -23,11 +23,12 @@ type Manager struct {
 	logger      *slog.Logger
 	closedTurns map[string]map[string]string
 	isAlive     func(process.Identity) (bool, error)
+	discover    func(string, string) (process.Identity, bool)
 }
 
 // NewManager 返回指针。sessions 必须用 make 初始化，对 nil map 写入会 panic。
 func NewManager(timeout time.Duration, logger *slog.Logger) *Manager {
-	return &Manager{sessions: make(map[string]model.Session), closedTurns: make(map[string]map[string]string), timeout: timeout, logger: logger, isAlive: process.Alive}
+	return &Manager{sessions: make(map[string]model.Session), closedTurns: make(map[string]map[string]string), timeout: timeout, logger: logger, isAlive: process.Alive, discover: process.Discover}
 }
 
 // Apply 把一条事件合并进会话表，并返回更新后的会话。
@@ -54,6 +55,18 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	}
 	if s.State == model.StateEnded && event.Event != model.EventStarted {
 		return s, nil
+	}
+	// Claude Code 的 hook 不带 turn_id，且主 agent 与 Task 子代理触发的工具事件共用
+	// 同一个 session_id；加上所有 hook 都是 async 下发，到达顺序会乱。没有 turn 时，
+	// 迟到的子代理工具事件（working）会把已 Stop（ready/completed）的会话打回 working，
+	// 造成状态来回跳或卡住直到超时。这里以 UserPromptSubmit（及会话首个事件）为边界为
+	// Claude 合成一个 turn，其余事件继承当前 turn，让下面的 closedTurns 守卫对 Claude 同样生效。
+	if event.Provider == "claude" && event.TurnID == "" {
+		if event.SourceHook == "UserPromptSubmit" || s.LastTurnID == "" {
+			event.TurnID = fmt.Sprintf("c%d", now.UnixNano())
+		} else {
+			event.TurnID = s.LastTurnID
+		}
 	}
 	if isTaskResult(event.Event) && event.TurnID != "" && s.LastTurnID != "" && s.LastTurnID != event.TurnID {
 		return s, nil
@@ -96,6 +109,9 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	}
 	if event.Model != "" {
 		s.Model = event.Model
+	}
+	if event.Event == model.EventStarted || event.Event == model.EventEnded {
+		s.ContextUsage = nil
 	}
 	if event.Message != "" {
 		s.LastMessage = event.Message
@@ -153,6 +169,42 @@ func (m *Manager) Snapshot() model.Status {
 	return model.Status{OverallState: overall, Total: len(sessions), Counts: counts, Sessions: sessions}
 }
 
+// UpdateContext accepts only provider-reported usage. A nil value invalidates
+// the last reading, for example immediately after compaction.
+func (m *Manager) UpdateContext(provider, sessionID string, usage *model.ContextUsage) bool {
+	if provider != "codex" && provider != "claude" || sessionID == "" {
+		return false
+	}
+	if usage != nil && (usage.WindowTokens <= 0 || usage.UsedTokens < 0 ||
+		usage.UsedPercent < 0 || usage.UsedPercent > 100) {
+		return false
+	}
+	key := provider + ":" + sessionID
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.sessions[key]
+	if !ok {
+		return false // A status-line update cannot manufacture a lifecycle session.
+	}
+	if s.State == model.StateEnded {
+		return false
+	}
+	if usage != nil {
+		copy := *usage
+		if copy.UpdatedAt.IsZero() {
+			copy.UpdatedAt = time.Now()
+		}
+		if s.ContextUsage != nil && copy.UpdatedAt.Before(s.ContextUsage.UpdatedAt) {
+			return false
+		}
+		s.ContextUsage = &copy
+	} else {
+		s.ContextUsage = nil
+	}
+	m.sessions[key] = s
+	return true
+}
+
 // Expire checks associated CLI processes and marks quiet working sessions stale.
 func (m *Manager) Expire(now time.Time) int {
 	m.mu.Lock()
@@ -161,6 +213,13 @@ func (m *Manager) Expire(now time.Time) int {
 	for key, s := range m.sessions {
 		if s.State == model.StateEnded {
 			continue
+		}
+		if s.ProcessPID <= 1 && s.CWD != "" {
+			if id, found := m.discover(s.Provider, s.CWD); found && id.PID > 1 && id.Start != "" {
+				s.ProcessPID, s.ProcessStart = id.PID, id.Start
+				m.sessions[key] = s
+				m.logger.Info(fmt.Sprintf("%s process PID detected", sessionLogLabel(s)))
+			}
 		}
 		if s.ProcessPID > 1 {
 			alive, err := m.isAlive(process.Identity{PID: s.ProcessPID, Start: s.ProcessStart})
@@ -171,6 +230,7 @@ func (m *Manager) Expire(now time.Time) int {
 				s.LastSourceHook = ""
 				s.LastMessage = "Agent process exited"
 				s.LastEventAt = now
+				s.ContextUsage = nil
 				m.sessions[key] = s
 				changed++
 				m.logger.Info(fmt.Sprintf("%s changed from %s to ended (process exited)", sessionLogLabel(s), oldState))

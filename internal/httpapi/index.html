@@ -14,7 +14,8 @@
       --paper: #eaf1f3;
       --card: #f9fcfc;
       --teal: #16786f;
-      --amber: #b56631;
+      --orange: #c2570c;
+      --amber: #a8801a;
       --red: #aa4947;
       --blue: #426995;
       --quiet: #72848b;
@@ -49,22 +50,31 @@
     .summary { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
     .summary-item { display: flex; gap: 10px; align-items: center; padding: 8px 11px; background: #f9fcfcd9; border: 1px solid var(--line); font-size: 12px; }
     .summary-count { font-weight: 800; color: var(--ink); }
+    .usage { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 28px; }
+    .usage-item { min-width: 190px; padding: 13px 16px; background: var(--card); border: 1px solid var(--line); }
+    .usage-title { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+    .usage-value { display: block; font-size: 23px; font-weight: 800; font-variant-numeric: tabular-nums; }
+    .usage-reset { display: block; color: var(--muted); font-size: 12px; margin-top: 5px; }
     .section-head { display: flex; justify-content: space-between; gap: 15px; align-items: baseline; border-top: 1px solid var(--ink); padding: 16px 0 18px; }
     .section-head h2 { margin: 0; font-size: 16px; letter-spacing: -.02em; }
+    .head-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 12px; }
+    .head-meta .connection { padding-top: 0; font-size: 12px; }
     .sync { color: var(--muted); font-size: 11px; }
-    .notice { margin: 0 0 18px; padding: 12px 15px; background: #fff3e8; border-left: 4px solid var(--amber); font-size: 13px; }
+    .notice { margin: 0 0 18px; padding: 12px 15px; background: #fbf4de; border-left: 4px solid var(--amber); font-size: 13px; }
     .notice[hidden], .empty[hidden] { display: none; }
     .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 15px; }
     .card { --state-color: var(--quiet); position: relative; background: var(--card); border: 1px solid var(--line); box-shadow: 3px 3px 0 #b9cccf80; min-height: 255px; padding: 19px 20px 17px 25px; overflow: hidden; }
     .card::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 5px; background: var(--state-color); }
-    .card[data-state="working"] { --state-color: var(--teal); }
+    .card[data-state="working"] { --state-color: var(--orange); }
     .card[data-state="permission_required"], .card[data-state="waiting_for_input"] { --state-color: var(--amber); }
-    .card[data-state="ready"], .card[data-state="initializing"] { --state-color: var(--blue); }
+    .card[data-state="ready"] { --state-color: var(--teal); }
+    .card[data-state="initializing"] { --state-color: var(--blue); }
     .card[data-result="failed"], .card[data-result="cancelled"] { --state-color: var(--red); }
     .card[data-result="completed"] { --state-color: var(--teal); }
     .card-top { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
-    .provider { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; font-weight: 800; }
-    .status { flex: none; max-width: 60%; padding: 5px 8px; color: var(--state-color); background: color-mix(in srgb, var(--state-color) 10%, white); border: 1px solid color-mix(in srgb, var(--state-color) 30%, white); font-size: 12px; font-weight: 800; white-space: nowrap; writing-mode: horizontal-tb; }
+    .provider { display: inline-flex; align-items: center; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; font-weight: 800; }
+    .provider-icon { display: block; width: 20px; height: 20px; }
+    .status { flex: none; padding: 5px 8px; color: var(--state-color); background: color-mix(in srgb, var(--state-color) 10%, white); border: 1px solid color-mix(in srgb, var(--state-color) 30%, white); font-size: 12px; font-weight: 800; white-space: nowrap; writing-mode: horizontal-tb; }
     .status-stack { display: grid; justify-items: end; gap: 5px; }
     .activity { color: var(--muted); font-size: 12px; }
     .project { margin: 21px 0 4px; font-size: clamp(21px, 2.5vw, 28px); line-height: 1.15; letter-spacing: -.04em; overflow-wrap: anywhere; }
@@ -79,11 +89,18 @@
     .empty h3 { margin: 12px 0 6px; font-size: 21px; }
     .empty p { margin: 0; color: var(--muted); font-size: 13px; }
     footer { margin-top: 30px; color: var(--muted); font-size: 11px; }
+    /* 单列布局（会话卡片只剩一列）时进入聚焦模式：
+       隐藏 banner 与会话总数，连接状态移入 Session 面板标题。 */
+    @media (max-width: 782px) {
+      .masthead { display: none; }
+      .overview { padding: 0 0 18px; }
+      .total { display: none; }
+      .summary { justify-content: flex-start; }
+      .head-meta { gap: 4px 10px; }
+    }
     @media (max-width: 700px) {
       .shell { width: min(100% - 30px, 1320px); padding-top: 24px; }
-      .masthead { flex-direction: column; gap: 13px; }
       .overview { align-items: start; flex-direction: column; }
-      .summary { justify-content: flex-start; }
       .grid { gap: 11px; }
     }
     @media (prefers-reduced-motion: no-preference) {
@@ -109,8 +126,13 @@
       <div class="summary" id="summary"></div>
     </section>
 
+    <section aria-labelledby="usage-title">
+      <div class="section-head"><h2 id="usage-title">Codex 账号额度</h2><span class="sync" id="usage-sync">等待更新</span></div>
+      <div class="usage" id="usage"><span class="usage-reset">正在读取额度…</span></div>
+    </section>
+
     <section aria-labelledby="sessions-title">
-      <div class="section-head"><h2 id="sessions-title">Session 面板</h2><span class="sync" id="sync">等待首次更新</span></div>
+      <div class="section-head"><h2 id="sessions-title">Session 面板</h2><div class="head-meta" id="sessions-head-meta"><span class="sync" id="sync">等待首次更新</span></div></div>
       <p class="notice" id="notice" hidden role="alert"></p>
       <div class="grid" id="sessions"></div>
       <div class="empty" id="empty" hidden>
@@ -130,6 +152,10 @@
         ended: "已结束", offline: "离线"
       };
       const resultLabels = { completed: "已完成", cancelled: "已取消", failed: "失败" };
+      const providerIcons = {
+        codex: { label: "Codex", src: "/images/codex.svg" },
+        claude: { label: "Claude Code", src: "/images/claude.svg" }
+      };
       const order = ["permission_required", "waiting_for_input", "working", "ready", "initializing", "stale", "offline", "ended"];
       const rank = state => { const i = order.indexOf(state); return i < 0 ? order.length : i; };
       const sessionRank = session => {
@@ -157,10 +183,57 @@
         const parts = (session.cwd || "").split(/[\\/]/).filter(Boolean);
         return parts.at(-1) || "未命名会话";
       };
+      const windowName = mins => {
+        if (!Number.isFinite(mins)) return "额度窗口";
+        if (mins % 1440 === 0) return `${mins / 1440} 天窗口`;
+        if (mins % 60 === 0) return `${mins / 60} 小时窗口`;
+        return `${mins} 分钟窗口`;
+      };
+      function renderUsage(data) {
+        if (!data?.available || !Array.isArray(data.limits)) {
+          byId("usage").replaceChildren(text("span", "usage-reset", "当前无法读取 Codex 账号额度"));
+          byId("usage-sync").textContent = "暂不可用";
+          return;
+        }
+        const cards = [];
+        for (const limit of data.limits) {
+          for (const window of [limit.primary, limit.secondary]) {
+            if (!window) continue;
+            const item = text("div", "usage-item", "");
+            const name = limit.name || limit.id || "Codex";
+            const percent = window.usedPercent == null ? NaN : Number(window.usedPercent);
+            const reset = window.resetsAt ? dateText(new Date(window.resetsAt * 1000)) : "—";
+            item.append(
+              text("span", "usage-title", `${name} · ${windowName(window.windowDurationMins)}`),
+              text("strong", "usage-value", Number.isFinite(percent) ? `已用 ${percent.toFixed(1)}%` : "用量未知"),
+              text("span", "usage-reset", `重置时间：${reset}`)
+            );
+            cards.push(item);
+          }
+        }
+        byId("usage").replaceChildren(...(cards.length ? cards : [text("span", "usage-reset", "暂无额度窗口数据")]));
+        byId("usage-sync").textContent = data.updated_at ? `更新于 ${dateText(data.updated_at)}` : "已连接";
+      }
       function addDetail(parent, label, value, className = "") {
         const row = text("div", "detail", "");
         row.append(text("span", "label", label), text("span", `value ${className}`, value || "—"));
         parent.append(row);
+      }
+      function providerBadge(provider) {
+        const key = String(provider || "").toLowerCase();
+        const icon = providerIcons[key];
+        const el = document.createElement("span");
+        el.className = "provider";
+        el.dataset.provider = key || "unknown";
+        if (icon) {
+          el.title = icon.label;
+          el.setAttribute("aria-label", icon.label);
+          el.setAttribute("role", "img");
+          el.innerHTML = `<img class="provider-icon" src="${icon.src}" alt="" aria-hidden="true">`;
+        } else {
+          el.textContent = provider || "未知来源";
+        }
+        return el;
       }
       function card(session) {
         const el = text("article", "card", "");
@@ -173,10 +246,16 @@
         const status = text("div", "status-stack", "");
         status.append(text("span", "status", showResult ? resultLabels[lastTask.status] : labels[session.state] || session.state || "未知状态"));
         if (showResult) status.append(text("span", "activity", `会话${labels[session.state] || session.state}`));
-        top.append(text("span", "provider", session.provider || "未知来源"), status);
+        top.append(providerBadge(session.provider), status);
         el.append(top, text("h3", "project", projectName(session)), text("p", "session-id", session.session_id || "—"));
         const details = text("div", "details", "");
         addDetail(details, "目录", session.cwd);
+        const context = session.context_usage;
+        const contextPercent = Number(context?.used_percent);
+        const contextValue = context && Number.isFinite(contextPercent) && context.window_tokens > 0
+          ? `${contextPercent.toFixed(1)}% · ${Math.round(context.used_tokens).toLocaleString()} / ${Math.round(context.window_tokens).toLocaleString()} tokens`
+          : "未知";
+        addDetail(details, "上下文", contextValue);
         addDetail(details, "最近更新", dateText(session.last_event_at));
         if (lastTask && Object.hasOwn(resultLabels, lastTask.status)) {
           addDetail(details, "上次任务", `${resultLabels[lastTask.status]} · ${dateText(lastTask.finished_at)}`);
@@ -216,6 +295,12 @@
           const data = await response.json();
           if (!data || !Array.isArray(data.sessions) && data.total !== 0) throw new Error("状态数据无效");
           render(data);
+          try {
+            const usageResponse = await fetch("/v1/codex-usage", { cache: "no-store" });
+            renderUsage(usageResponse.ok ? await usageResponse.json() : null);
+          } catch (_) {
+            renderUsage(null);
+          }
           hasData = true;
           byId("connection").dataset.state = "online";
           byId("connection-text").textContent = "实时连接";
@@ -231,6 +316,17 @@
           pending = false;
         }
       }
+      // 单列聚焦模式：把连接状态移入 Session 面板标题；恢复多列时移回 banner。
+      const connection = byId("connection");
+      const connectionHome = connection.parentElement;
+      const connectionCompact = byId("sessions-head-meta");
+      const compactQuery = matchMedia("(max-width: 782px)");
+      const placeConnection = () => {
+        if (compactQuery.matches) connectionCompact.prepend(connection);
+        else connectionHome.append(connection);
+      };
+      placeConnection();
+      compactQuery.addEventListener("change", placeConnection);
       refresh();
       setInterval(refresh, 2000);
     })();

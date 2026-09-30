@@ -78,6 +78,40 @@ func TestCodexTurnLifecycleAndLateToolEvent(t *testing.T) {
 	}
 }
 
+// Claude Code 的 hook 不带 turn_id，且子代理工具事件与主 agent 共用 session_id、
+// 异步乱序到达。Manager.Apply 会为 Claude 合成 turn，使 Stop 关闭回合后，迟到的
+// 子代理工具事件（working）不再把已完成的会话打回 working。
+func TestClaudeLateSubagentToolEventDoesNotReopenCompletedTurn(t *testing.T) {
+	m := testManager(time.Minute)
+	apply := func(event, sourceHook string) string {
+		t.Helper()
+		s, err := m.Apply(model.AgentEvent{Provider: "claude", SessionID: "s", Event: event, SourceHook: sourceHook})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.State
+	}
+	// 用户提交 prompt：开启第一个合成 turn。
+	if got := apply(model.EventWorking, "UserPromptSubmit"); got != model.StateWorking {
+		t.Fatalf("user prompt = %s", got)
+	}
+	// 主 agent Stop：关闭该 turn，置为 completed。
+	if got := apply(model.EventCompleted, "Stop"); got != model.StateReady {
+		t.Fatalf("stop = %s", got)
+	}
+	if result := m.Snapshot().Sessions[0].LastTask; result == nil || result.Status != model.EventCompleted {
+		t.Fatalf("completed result = %+v", result)
+	}
+	// 子代理工具事件在 Stop 之后迟到（working）：应被 closedTurns 守卫忽略，状态保持 ready。
+	if got := apply(model.EventWorking, "PostToolUse"); got != model.StateReady {
+		t.Fatalf("late subagent tool = %s", got)
+	}
+	// 新一轮 UserPromptSubmit：开启新 turn，正常回到 working。
+	if got := apply(model.EventWorking, "UserPromptSubmit"); got != model.StateWorking {
+		t.Fatalf("next prompt = %s", got)
+	}
+}
+
 func TestTaskResultIsSeparateFromSessionState(t *testing.T) {
 	m := testManager(time.Minute)
 	now := time.Now()
@@ -149,6 +183,141 @@ func TestProcessExitAndIdleDoNotGoStale(t *testing.T) {
 	m.Expire(now.Add(3 * time.Minute))
 	if got := m.Snapshot().Sessions[0]; got.State != model.StateEnded || got.LastTask == nil || got.LastTask.Status != model.EventCompleted {
 		t.Fatalf("exit state and result = %+v", got)
+	}
+}
+
+func TestUpdateContextValidation(t *testing.T) {
+	m := testManager(time.Minute)
+	now := time.Now()
+	_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventStarted, Timestamp: now})
+
+	valid := &model.ContextUsage{UsedPercent: 40, UsedTokens: 80000, WindowTokens: 200000, UpdatedAt: now}
+	if !m.UpdateContext("codex", "s", valid) {
+		t.Fatal("valid update rejected")
+	}
+	if got := m.Snapshot().Sessions[0].ContextUsage; got == nil || got.UsedPercent != 40 {
+		t.Fatalf("context not stored: %+v", got)
+	}
+
+	// stale timestamp rejected
+	older := &model.ContextUsage{UsedPercent: 10, UsedTokens: 20000, WindowTokens: 200000, UpdatedAt: now.Add(-time.Second)}
+	if m.UpdateContext("codex", "s", older) {
+		t.Fatal("stale timestamp accepted")
+	}
+	if got := m.Snapshot().Sessions[0].ContextUsage; got.UsedPercent != 40 {
+		t.Fatalf("stale update overwrote newer value: %+v", got)
+	}
+
+	// nil clears
+	if !m.UpdateContext("codex", "s", nil) {
+		t.Fatal("nil clear rejected")
+	}
+	if got := m.Snapshot().Sessions[0].ContextUsage; got != nil {
+		t.Fatalf("nil did not clear context: %+v", got)
+	}
+
+	// unknown session
+	if m.UpdateContext("codex", "unknown", valid) {
+		t.Fatal("unknown session accepted")
+	}
+
+	// invalid provider
+	if m.UpdateContext("gemini", "s", valid) {
+		t.Fatal("invalid provider accepted")
+	}
+
+	// empty session id
+	if m.UpdateContext("codex", "", valid) {
+		t.Fatal("empty session id accepted")
+	}
+
+	// invalid data: zero window
+	if m.UpdateContext("codex", "s", &model.ContextUsage{UsedPercent: 10, WindowTokens: 0, UpdatedAt: now}) {
+		t.Fatal("zero window accepted")
+	}
+
+	// invalid data: negative percent
+	if m.UpdateContext("codex", "s", &model.ContextUsage{UsedPercent: -1, UsedTokens: 100, WindowTokens: 200000, UpdatedAt: now}) {
+		t.Fatal("negative percent accepted")
+	}
+
+	// invalid data: percent > 100
+	if m.UpdateContext("codex", "s", &model.ContextUsage{UsedPercent: 101, UsedTokens: 100, WindowTokens: 200000, UpdatedAt: now}) {
+		t.Fatal("percent > 100 accepted")
+	}
+}
+
+func TestUpdateContextRejectsEndedSession(t *testing.T) {
+	m := testManager(time.Minute)
+	now := time.Now()
+	_, _ = m.Apply(model.AgentEvent{Provider: "claude", SessionID: "s", Event: model.EventStarted, Timestamp: now})
+	_, _ = m.Apply(model.AgentEvent{Provider: "claude", SessionID: "s", Event: model.EventEnded, Timestamp: now.Add(time.Second)})
+	usage := &model.ContextUsage{UsedPercent: 50, UsedTokens: 100000, WindowTokens: 200000, UpdatedAt: now.Add(2 * time.Second)}
+	if m.UpdateContext("claude", "s", usage) {
+		t.Fatal("ended session accepted context update")
+	}
+}
+
+func TestContextUsageClearedOnStartAndEnd(t *testing.T) {
+	m := testManager(time.Minute)
+	now := time.Now()
+	_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventStarted, Timestamp: now})
+	m.UpdateContext("codex", "s", &model.ContextUsage{UsedPercent: 60, UsedTokens: 120000, WindowTokens: 200000, UpdatedAt: now})
+	if got := m.Snapshot().Sessions[0].ContextUsage; got == nil {
+		t.Fatal("context not set before end")
+	}
+	_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventEnded, Timestamp: now.Add(time.Second)})
+	if got := m.Snapshot().Sessions[0].ContextUsage; got != nil {
+		t.Fatalf("context not cleared on end: %+v", got)
+	}
+}
+
+func TestExpireRetriesPIDDiscovery(t *testing.T) {
+	m := testManager(time.Minute)
+	now := time.Now()
+	// session starts without a PID (discover returns false at start)
+	m.discover = func(provider, cwd string) (process.Identity, bool) { return process.Identity{}, false }
+	_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventStarted, CWD: "/tmp/proj", Timestamp: now})
+	if got := m.Snapshot().Sessions[0].ProcessPID; got != 0 {
+		t.Fatalf("unexpected PID at start: %d", got)
+	}
+	// on next Expire, discover succeeds
+	m.discover = func(provider, cwd string) (process.Identity, bool) {
+		if provider != "codex" || cwd != "/tmp/proj" {
+			t.Fatalf("discover called with provider=%s cwd=%s", provider, cwd)
+		}
+		return process.Identity{PID: 999, Start: "start-time"}, true
+	}
+	m.isAlive = func(id process.Identity) (bool, error) { return true, nil }
+	m.Expire(now.Add(5 * time.Second))
+	got := m.Snapshot().Sessions[0]
+	if got.ProcessPID != 999 || got.ProcessStart != "start-time" {
+		t.Fatalf("PID not updated by discovery: %+v", got)
+	}
+}
+
+func TestExpireDiscoveryFailureDoesNotChangePID(t *testing.T) {
+	m := testManager(time.Minute)
+	now := time.Now()
+	m.discover = func(provider, cwd string) (process.Identity, bool) { return process.Identity{}, false }
+	_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventStarted, CWD: "/tmp/proj", Timestamp: now})
+	m.isAlive = func(id process.Identity) (bool, error) { return true, nil }
+	m.Expire(now.Add(5 * time.Second))
+	if got := m.Snapshot().Sessions[0].ProcessPID; got != 0 {
+		t.Fatalf("PID changed despite discovery failure: %d", got)
+	}
+}
+
+func TestExpireSkipsDiscoveryForEndedSessions(t *testing.T) {
+	m := testManager(time.Minute)
+	now := time.Now()
+	_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventStarted, CWD: "/tmp/proj", Timestamp: now})
+	_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventEnded, Timestamp: now.Add(time.Second)})
+	called := false
+	m.discover = func(provider, cwd string) (process.Identity, bool) { called = true; return process.Identity{PID: 1, Start: "x"}, true }
+	m.Expire(now.Add(2 * time.Second))
+	if called {
+		t.Fatal("discover called for ended session")
 	}
 }
 

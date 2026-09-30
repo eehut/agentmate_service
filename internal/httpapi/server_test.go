@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"agentmate/internal/codexusage"
 	"agentmate/internal/model"
 	"agentmate/internal/service"
 )
@@ -58,6 +59,96 @@ func TestDashboardRouteDoesNotCatchUnknownPaths(t *testing.T) {
 		if tc.method == http.MethodHead && response.Body.Len() != 0 {
 			t.Error("HEAD must not return a body")
 		}
+	}
+}
+
+func TestContextUsageEndpoint(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	manager := service.NewManager(time.Minute, logger)
+	_, _ = manager.Apply(model.AgentEvent{Provider: "claude", SessionID: "s1", Event: model.EventStarted})
+	handler := New(manager, logger)
+
+	post := func(body string) *httptest.ResponseRecorder {
+		r := httptest.NewRecorder()
+		handler.ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/v1/context-usage", strings.NewReader(body)))
+		return r
+	}
+
+	// valid update
+	w := post(`{"provider":"claude","session_id":"s1","context_usage":{"used_percent":55,"used_tokens":110000,"window_tokens":200000}}`)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("valid update: status %d body %s", w.Code, w.Body.String())
+	}
+	if got := manager.Snapshot().Sessions[0].ContextUsage; got == nil || got.UsedPercent != 55 {
+		t.Fatalf("context not stored: %+v", got)
+	}
+
+	// unknown session
+	w = post(`{"provider":"claude","session_id":"unknown","context_usage":{"used_percent":10,"used_tokens":100,"window_tokens":200000}}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown session: status %d", w.Code)
+	}
+
+	// invalid JSON
+	w = post(`{invalid`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid JSON: status %d", w.Code)
+	}
+
+	// wrong method
+	r := httptest.NewRecorder()
+	handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/v1/context-usage", nil))
+	if r.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET: status %d", r.Code)
+	}
+}
+
+func TestCodexUsageEndpointWithoutCollector(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := New(service.NewManager(time.Minute, logger), logger)
+	r := httptest.NewRecorder()
+	handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/v1/codex-usage", nil))
+	if r.Code != http.StatusOK {
+		t.Fatalf("status %d", r.Code)
+	}
+	var snap codexusage.Snapshot
+	if err := json.Unmarshal(r.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	if snap.Available {
+		t.Fatal("expected unavailable snapshot without collector")
+	}
+}
+
+func TestCodexUsageEndpointWithCollector(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	usage := codexusage.New()
+	handler := New(service.NewManager(time.Minute, logger), logger, usage)
+	r := httptest.NewRecorder()
+	handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/v1/codex-usage", nil))
+	if r.Code != http.StatusOK {
+		t.Fatalf("status %d", r.Code)
+	}
+	var snap codexusage.Snapshot
+	if err := json.Unmarshal(r.Body.Bytes(), &snap); err != nil {
+		t.Fatal(err)
+	}
+	// collector has no data yet (no real app-server), so Available must be false
+	if snap.Available {
+		t.Fatal("expected unavailable snapshot from fresh collector")
+	}
+}
+
+func TestContextUsageAppearsInStatusAPI(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	manager := service.NewManager(time.Minute, logger)
+	_, _ = manager.Apply(model.AgentEvent{Provider: "codex", SessionID: "s1", Event: model.EventStarted})
+	manager.UpdateContext("codex", "s1", &model.ContextUsage{UsedPercent: 75, UsedTokens: 150000, WindowTokens: 200000, UpdatedAt: time.Now()})
+	handler := New(manager, logger)
+	r := httptest.NewRecorder()
+	handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
+	if !strings.Contains(r.Body.String(), `"used_percent":75`) {
+		t.Fatalf("context_usage missing from /v1/status: %s", r.Body.String())
 	}
 }
 

@@ -58,23 +58,33 @@ type TaskResult struct {
 	Message    string    `json:"message,omitempty"`
 }
 
+// ContextUsage describes the latest known occupancy of one model context window.
+// It is separate from account quota and cumulative session token usage.
+type ContextUsage struct {
+	UsedPercent  float64   `json:"used_percent"`
+	UsedTokens   int64     `json:"used_tokens"`
+	WindowTokens int64     `json:"window_tokens"`
+	UpdatedAt    time.Time `json:"updated_at"`
+}
+
 // Session 是某个 provider 下一次会话的当前快照。
 type Session struct {
-	Provider       string      `json:"provider"`
-	SessionID      string      `json:"session_id"`
-	CWD            string      `json:"cwd,omitempty"`
-	Project        string      `json:"project,omitempty"`
-	Model          string      `json:"model,omitempty"`
-	State          string      `json:"state"`
-	FirstSeenAt    time.Time   `json:"first_seen_at"`
-	LastEventAt    time.Time   `json:"last_event_at"`
-	LastEvent      string      `json:"last_event"`
-	LastSourceHook string      `json:"last_source_hook,omitempty"`
-	LastMessage    string      `json:"last_message,omitempty"`
-	LastTurnID     string      `json:"last_turn_id,omitempty"`
-	LastTask       *TaskResult `json:"last_task,omitempty"`
-	ProcessPID     int         `json:"process_pid,omitempty"`
-	ProcessStart   string      `json:"process_start,omitempty"`
+	Provider       string        `json:"provider"`
+	SessionID      string        `json:"session_id"`
+	CWD            string        `json:"cwd,omitempty"`
+	Project        string        `json:"project,omitempty"`
+	Model          string        `json:"model,omitempty"`
+	State          string        `json:"state"`
+	FirstSeenAt    time.Time     `json:"first_seen_at"`
+	LastEventAt    time.Time     `json:"last_event_at"`
+	LastEvent      string        `json:"last_event"`
+	LastSourceHook string        `json:"last_source_hook,omitempty"`
+	LastMessage    string        `json:"last_message,omitempty"`
+	LastTurnID     string        `json:"last_turn_id,omitempty"`
+	LastTask       *TaskResult   `json:"last_task,omitempty"`
+	ContextUsage   *ContextUsage `json:"context_usage,omitempty"`
+	ProcessPID     int           `json:"process_pid,omitempty"`
+	ProcessStart   string        `json:"process_start,omitempty"`
 }
 
 // Status 是全部会话的汇总，供 /v1/status 返回。

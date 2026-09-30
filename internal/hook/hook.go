@@ -13,7 +13,9 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"agentmate/internal/adapter"
@@ -89,6 +91,52 @@ func Run(provider, endpoint string, input io.Reader, output io.Writer, errOut io
 	_, _ = io.Copy(io.Discard, resp.Body)
 	if resp.StatusCode >= 300 {
 		fmt.Fprintf(errOut, "agentmate hook: daemon returned HTTP %d\n", resp.StatusCode)
+	}
+	return nil
+}
+
+// RunStatusLine forwards Claude's provider-calculated context percentage while
+// preserving the user's existing status-line output.
+func RunStatusLine(endpoint, original string, input io.Reader, output, errOut io.Writer) error {
+	data, err := io.ReadAll(io.LimitReader(input, 1<<20))
+	if err != nil {
+		return err
+	}
+	var value struct {
+		SessionID string `json:"session_id"`
+		Context   struct {
+			UsedPercent  *float64 `json:"used_percentage"`
+			UsedTokens   int64    `json:"total_input_tokens"`
+			WindowTokens int64    `json:"context_window_size"`
+		} `json:"context_window"`
+	}
+	if err := json.Unmarshal(data, &value); err == nil && value.SessionID != "" {
+		var usage *model.ContextUsage
+		if value.Context.UsedPercent != nil && value.Context.WindowTokens > 0 && value.Context.UsedTokens >= 0 {
+			usage = &model.ContextUsage{UsedPercent: *value.Context.UsedPercent,
+				UsedTokens: value.Context.UsedTokens, WindowTokens: value.Context.WindowTokens,
+				UpdatedAt: time.Now()}
+		}
+		body, _ := json.Marshal(map[string]any{"provider": "claude", "session_id": value.SessionID, "context_usage": usage})
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		client, requestURL, err := clientForEndpoint(endpoint)
+		if err == nil {
+			requestURL = strings.TrimSuffix(requestURL, "/v1/events") + "/v1/context-usage"
+			if req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body)); err == nil {
+				req.Header.Set("Content-Type", "application/json")
+				if resp, err := client.Do(req); err == nil {
+					_ = resp.Body.Close()
+				}
+			}
+		}
+		cancel()
+	}
+	if original != "" {
+		command := exec.Command("sh", "-c", original)
+		command.Stdin = bytes.NewReader(data)
+		command.Stdout = output
+		command.Stderr = errOut
+		return command.Run()
 	}
 	return nil
 }

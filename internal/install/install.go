@@ -46,10 +46,35 @@ func ConfigureHooks(home string, lookPath func(string) (string, error), executab
 			fmt.Fprintf(output, "跳过 %s hooks：PATH 中未找到 %s。\n", a.DisplayName(), a.CLIName())
 			continue
 		}
-		if err := installJSON(a.ConfigPath(home), a.Hooks(executable), a.DisplayName(), output, replaceHooks); err != nil {
+		statusLineExecutable := ""
+		if a.Name() == "claude" {
+			statusLineExecutable = executable
+		}
+		if err := installJSON(a.ConfigPath(home), a.Hooks(executable), a.DisplayName(), output, replaceHooks, statusLineExecutable); err != nil {
 			return fmt.Errorf("install %s hooks: %w", a.DisplayName(), err)
 		}
 	}
+	return nil
+}
+
+func configureClaudeStatusLine(root map[string]any, executable string) error {
+	status, exists := root["statusLine"].(map[string]any)
+	if root["statusLine"] != nil && !exists {
+		return fmt.Errorf("unsupported Claude Code statusLine configuration")
+	}
+	if status == nil {
+		status = map[string]any{}
+	}
+	if kind, ok := status["type"].(string); ok && kind != "command" {
+		return fmt.Errorf("unsupported Claude Code statusLine type %q", kind)
+	}
+	original, _ := status["command"].(string)
+	if strings.Contains(original, " statusline --original ") {
+		return nil // AgentMate already wraps this command.
+	}
+	status["type"] = "command"
+	status["command"] = shellQuote(executable) + " statusline --original " + shellQuote(original)
+	root["statusLine"] = status
 	return nil
 }
 
@@ -118,7 +143,7 @@ func printProviderCheck(output io.Writer, name, path string, found bool) {
 }
 
 // installJSON 把 additions 里的 hooks 合并进 path。文件已存在时先做带时间戳的备份。
-func installJSON(path string, additions map[string]any, provider string, output io.Writer, replaceHooks bool) error {
+func installJSON(path string, additions map[string]any, provider string, output io.Writer, replaceHooks bool, statusLineExecutable string) error {
 	fmt.Fprintf(output, "准备 %s hooks 配置：%s\n", provider, path)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		fmt.Fprintf(output, "创建配置目录失败：%s。\n", filepath.Dir(path))
@@ -148,6 +173,11 @@ func installJSON(path string, additions map[string]any, provider string, output 
 		root["hooks"] = additions["hooks"]
 	} else {
 		mergeHooks(root, additions)
+	}
+	if statusLineExecutable != "" {
+		if err := configureClaudeStatusLine(root, statusLineExecutable); err != nil {
+			return err
+		}
 	}
 	if err := backupExisting(path, output); err != nil {
 		return err
