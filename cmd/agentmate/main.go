@@ -104,7 +104,7 @@ func runDaemon(args []string) {
 	stop := make(chan struct{})
 	defer close(stop) // defer 把调用推迟到当前函数返回时执行，用来通知后台 goroutine 退出。
 	// go 启动一个 goroutine（由运行时调度的轻量线程）。RunExpiry 会一直循环，直到 stop 被关闭。
-	go manager.RunExpiry(stop, 30*time.Second)
+	go manager.RunExpiry(stop, 5*time.Second)
 	logger.Info(fmt.Sprintf("AgentMate daemon starting on %s (session timeout %s)", *listen, timeout.String()))
 	// ListenAndServe 阻塞服务请求。第二个参数是 http.Handler，也就是路由。
 	// 它只在监听失败时返回，例如端口被占用。

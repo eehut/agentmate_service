@@ -10,6 +10,8 @@ import (
 	"strings"
 )
 
+func discoverByCWD(string, string) (Identity, bool) { return Identity{}, false }
+
 func details(pid int) (int, string, string, error) {
 	out, err := exec.Command("ps", "-p", strconv.Itoa(pid), "-o", "ppid=", "-o", "lstart=", "-o", "command=").Output()
 	if err != nil {

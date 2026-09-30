@@ -50,7 +50,6 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	s, exists := m.sessions[key] // map 读取返回 (值, 是否存在)。不存在时 s 是 Session 的零值。
 	if !exists {
 		s = model.Session{Provider: event.Provider, SessionID: event.SessionID, FirstSeenAt: now, State: model.StateInitializing}
-		m.logger.Info(fmt.Sprintf("Session %s created for %s", event.SessionID, event.Provider))
 	}
 	if s.State == model.StateEnded && event.Event != model.EventStarted {
 		return s, nil
@@ -61,7 +60,8 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 		}
 	}
 	oldState := s.State
-	if event.ProcessPID > 1 && event.ProcessStart != "" && event.Provider == "codex" {
+	oldPID, oldProcessStart := s.ProcessPID, s.ProcessStart
+	if event.ProcessPID > 1 && event.ProcessStart != "" && (event.Provider == "codex" || event.Provider == "claude") {
 		s.ProcessPID, s.ProcessStart = event.ProcessPID, event.ProcessStart
 	}
 	if event.TurnID != "" {
@@ -92,8 +92,14 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 		// 心跳只刷新 LastEventAt，不改变当前状态。
 		s.State = stateForEvent(event.Event)
 	}
+	if !exists {
+		m.logger.Info(fmt.Sprintf("%s created", sessionLogLabel(s)))
+	}
+	if s.ProcessPID > 1 && (s.ProcessPID != oldPID || s.ProcessStart != oldProcessStart) {
+		m.logger.Info(fmt.Sprintf("%s process PID detected", sessionLogLabel(s)))
+	}
 	if oldState != s.State {
-		m.logger.Info(fmt.Sprintf("Session %s (%s) changed from %s to %s", s.SessionID, s.Provider, oldState, s.State))
+		m.logger.Info(fmt.Sprintf("%s changed from %s to %s", sessionLogLabel(s), oldState, s.State))
 	}
 	// map 里存的是结构体值，不是指针。改完局部变量 s 后必须写回，否则修改会丢失。
 	m.sessions[key] = s
@@ -141,11 +147,11 @@ func (m *Manager) Expire(now time.Time) int {
 				s.State = model.StateEnded
 				s.LastEvent = model.EventEnded
 				s.LastSourceHook = ""
-				s.LastMessage = "Codex process exited"
+				s.LastMessage = "Agent process exited"
 				s.LastEventAt = now
 				m.sessions[key] = s
 				changed++
-				m.logger.Info(fmt.Sprintf("Session %s (%s) changed from %s to ended (process exited)", s.SessionID, s.Provider, oldState))
+				m.logger.Info(fmt.Sprintf("%s changed from %s to ended (process exited)", sessionLogLabel(s), oldState))
 				continue
 			}
 		}
@@ -153,10 +159,29 @@ func (m *Manager) Expire(now time.Time) int {
 			s.State = model.StateStale
 			m.sessions[key] = s
 			changed++
-			m.logger.Info(fmt.Sprintf("Session %s (%s) changed from working to stale", s.SessionID, s.Provider))
+			m.logger.Info(fmt.Sprintf("%s changed from working to stale", sessionLogLabel(s)))
 		}
 	}
 	return changed
+}
+
+func sessionLogLabel(s model.Session) string {
+	id := s.SessionID
+	if len(id) > 8 {
+		id = id[len(id)-8:]
+	}
+	label := fmt.Sprintf("Session %s (%s", id, s.Provider)
+	if s.ProcessPID > 1 {
+		label += fmt.Sprintf(", pid=%d", s.ProcessPID)
+	} else if s.Provider == "codex" || s.Provider == "claude" {
+		label += ", pid=unavailable"
+	}
+	if s.CWD != "" {
+		label += fmt.Sprintf(", cwd=%q", s.CWD)
+	} else {
+		label += ", cwd=unavailable"
+	}
+	return label + ")"
 }
 
 // RunExpiry 每隔 interval 扫描一次，直到 stop 被关闭。

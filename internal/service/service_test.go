@@ -95,3 +95,25 @@ func TestProcessExitAndIdleDoNotGoStale(t *testing.T) {
 		t.Fatalf("exit state = %s", got)
 	}
 }
+
+func TestClaudeProcessExitEndsAnyActiveState(t *testing.T) {
+	m := testManager(time.Hour)
+	now := time.Now()
+	s, err := m.Apply(model.AgentEvent{Provider: "claude", SessionID: "s", Event: model.EventPermissionRequired, Timestamp: now, ProcessPID: 321, ProcessStart: "claude-start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.isAlive = func(id process.Identity) (bool, error) {
+		if id != (process.Identity{PID: 321, Start: "claude-start"}) {
+			t.Fatalf("identity = %+v", id)
+		}
+		return false, nil
+	}
+	if changed := m.Expire(now.Add(5 * time.Second)); changed != 1 {
+		t.Fatalf("changed = %d", changed)
+	}
+	got := m.Snapshot().Sessions[0]
+	if got.State != model.StateEnded || got.ProcessPID != s.ProcessPID || got.LastMessage != "Agent process exited" {
+		t.Fatalf("session after process exit = %+v", got)
+	}
+}

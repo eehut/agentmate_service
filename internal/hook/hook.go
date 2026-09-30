@@ -61,8 +61,8 @@ func Run(provider, endpoint string, input io.Reader, output io.Writer, errOut io
 		return nil
 	}
 	event.Payload = raw
-	if provider == "codex" && p.HookEventName == "SessionStart" {
-		if identity, found := process.Discover(); found {
+	if (provider == "codex" || provider == "claude") && p.HookEventName == "SessionStart" {
+		if identity, found := process.Discover(provider, p.CWD); found {
 			event.ProcessPID, event.ProcessStart = identity.PID, identity.Start
 		}
 	}
