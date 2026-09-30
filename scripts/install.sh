@@ -2,8 +2,14 @@
 set -eu
 
 usage() {
-	printf '%s\n' "Usage: $0 PATH_TO_AGENTMATE_BINARY" >&2
+	printf '%s\n' "Usage: $0 [--replace-hooks] PATH_TO_AGENTMATE_BINARY" >&2
 }
+
+replace_hooks=false
+if [ "${1:-}" = "--replace-hooks" ]; then
+	replace_hooks=true
+	shift
+fi
 
 if [ "$#" -ne 1 ]; then
 	usage
@@ -66,7 +72,11 @@ fi
 printf '安装文件完成：%s（权限 0755）\n' "$target"
 
 printf '%s\n' '开始检查并配置 Claude Code / Codex hooks。'
-"$target" configure-hooks
+if [ "$replace_hooks" = true ]; then
+	"$target" configure-hooks --replace-hooks
+else
+	"$target" configure-hooks
+fi
 
 printf '安装完成：%s\n' "$target"
 printf '%s\n' '如需在终端直接运行 agentmate，请将 ~/.agentmate/bin 加入 PATH。'

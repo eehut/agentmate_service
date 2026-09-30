@@ -79,7 +79,7 @@ func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 func logging(next http.Handler, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r)
-		logger.Debug("http request", "method", r.Method, "path", r.URL.Path)
+		logger.Debug("HTTP " + r.Method + " " + r.URL.Path)
 	})
 }
 

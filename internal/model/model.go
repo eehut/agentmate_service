@@ -16,33 +16,39 @@ const (
 	EventFailed             = "failed"
 	EventCancelled          = "cancelled"
 	EventHeartbeat          = "heartbeat"
+	EventEnded              = "ended"
 )
 
-// 会话状态是事件被应用之后的结果。多个事件可以映射到同一个状态，
-// 例如 started 和 working 都会变成 StateWorking。
+// 会话状态是事件被应用之后的结果。Stop 和 Interrupt 都回到 ready。
 const (
 	StateWorking            = "working"
 	StateWaitingForInput    = "waiting_for_input"
 	StatePermissionRequired = "permission_required"
-	StateCompleted          = "completed"
 	StateFailed             = "failed"
 	StateCancelled          = "cancelled"
 	StateOffline            = "offline"
+	StateInitializing       = "initializing"
+	StateReady              = "ready"
+	StateStale              = "stale"
+	StateEnded              = "ended"
 )
 
 // AgentEvent 是一次上报。首字母大写表示导出：其他 package 可以引用 model.AgentEvent。
 // 反引号里的 `json:"..."` 是结构体标签，encoding/json 用它决定 JSON 字段名。
 // omitempty 表示该字段为零值（空字符串、nil、时间零值）时，编码时省略这个键。
 type AgentEvent struct {
-	Provider   string         `json:"provider"`
-	SessionID  string         `json:"session_id"`
-	Event      string         `json:"event"`
-	Timestamp  time.Time      `json:"timestamp,omitempty"`
-	CWD        string         `json:"cwd,omitempty"`
-	Project    string         `json:"project,omitempty"`
-	Message    string         `json:"message,omitempty"`
-	SourceHook string         `json:"source_hook,omitempty"`
-	Payload    map[string]any `json:"payload,omitempty"` // any 是 interface{} 的别名，这里表示任意 JSON 值。
+	Provider     string         `json:"provider"`
+	SessionID    string         `json:"session_id"`
+	Event        string         `json:"event"`
+	Timestamp    time.Time      `json:"timestamp,omitempty"`
+	CWD          string         `json:"cwd,omitempty"`
+	Project      string         `json:"project,omitempty"`
+	Message      string         `json:"message,omitempty"`
+	SourceHook   string         `json:"source_hook,omitempty"`
+	Payload      map[string]any `json:"payload,omitempty"` // any 是 interface{} 的别名，这里表示任意 JSON 值。
+	TurnID       string         `json:"turn_id,omitempty"`
+	ProcessPID   int            `json:"process_pid,omitempty"`
+	ProcessStart string         `json:"process_start,omitempty"`
 }
 
 // Session 是某个 provider 下一次会话的当前快照。
@@ -57,6 +63,9 @@ type Session struct {
 	LastEvent      string    `json:"last_event"`
 	LastSourceHook string    `json:"last_source_hook,omitempty"`
 	LastMessage    string    `json:"last_message,omitempty"`
+	LastTurnID     string    `json:"last_turn_id,omitempty"`
+	ProcessPID     int       `json:"process_pid,omitempty"`
+	ProcessStart   string    `json:"process_start,omitempty"`
 }
 
 // Status 是全部会话的汇总，供 /v1/status 返回。

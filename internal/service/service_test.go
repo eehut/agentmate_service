@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"agentmate/internal/model"
+	"agentmate/internal/process"
 )
 
 func testManager(timeout time.Duration) *Manager {
@@ -33,7 +34,64 @@ func TestExpire(t *testing.T) {
 	now := time.Now()
 	_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "a", Event: model.EventWorking, Timestamp: now})
 	m.Expire(now.Add(time.Minute))
-	if got := m.Snapshot().Sessions[0].State; got != model.StateOffline {
+	if got := m.Snapshot().Sessions[0].State; got != model.StateStale {
 		t.Fatalf("state = %s", got)
+	}
+}
+
+func TestCodexTurnLifecycleAndLateToolEvent(t *testing.T) {
+	m := testManager(time.Minute)
+	apply := func(event, turn string) string {
+		t.Helper()
+		s, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: event, TurnID: turn})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s.State
+	}
+	if got := apply(model.EventStarted, ""); got != model.StateReady {
+		t.Fatalf("started = %s", got)
+	}
+	if got := apply(model.EventWorking, "turn1"); got != model.StateWorking {
+		t.Fatalf("working = %s", got)
+	}
+	if got := apply(model.EventCompleted, "turn1"); got != model.StateReady {
+		t.Fatalf("stop = %s", got)
+	}
+	if got := apply(model.EventWorking, "turn1"); got != model.StateReady {
+		t.Fatalf("late tool = %s", got)
+	}
+	if got := apply(model.EventWorking, "turn2"); got != model.StateWorking {
+		t.Fatalf("next turn = %s", got)
+	}
+	if got := apply(model.EventEnded, ""); got != model.StateEnded {
+		t.Fatalf("end = %s", got)
+	}
+	if got := apply(model.EventWorking, "turn2"); got != model.StateEnded {
+		t.Fatalf("late event after end = %s", got)
+	}
+}
+
+func TestProcessExitAndIdleDoNotGoStale(t *testing.T) {
+	m := testManager(time.Minute)
+	now := time.Now()
+	s, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventStarted, Timestamp: now, ProcessPID: 123, ProcessStart: "start"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.isAlive = func(id process.Identity) (bool, error) { return true, nil }
+	m.Expire(now.Add(2 * time.Minute))
+	if got := m.Snapshot().Sessions[0].State; got != model.StateReady {
+		t.Fatalf("idle state = %s", got)
+	}
+	m.isAlive = func(id process.Identity) (bool, error) {
+		if id.PID != s.ProcessPID || id.Start != s.ProcessStart {
+			t.Fatalf("identity = %+v", id)
+		}
+		return false, nil
+	}
+	m.Expire(now.Add(3 * time.Minute))
+	if got := m.Snapshot().Sessions[0].State; got != model.StateEnded {
+		t.Fatalf("exit state = %s", got)
 	}
 }

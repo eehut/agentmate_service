@@ -5,7 +5,7 @@
 //
 //	agentmate [daemon] [-listen addr] [-session-timeout duration]
 //	agentmate hook --provider codex|claude
-//	agentmate configure-hooks
+//	agentmate configure-hooks [--replace-hooks]
 //
 // package main 是可执行程序的入口包。Go 规定：只有 main 包里的 main 函数
 // 会在程序启动时被调用。其他目录下的 package 都是库，不能单独运行。
@@ -24,10 +24,18 @@ import (
 	"agentmate/internal/hook"
 	"agentmate/internal/httpapi"
 	"agentmate/internal/install"
+	"agentmate/internal/plainlog"
 	"agentmate/internal/service"
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-h", "--help", "help":
+			printUsage(os.Stdout)
+			return
+		}
+	}
 	// os.Args[0] 是程序自身的路径，os.Args[1] 起才是用户传入的参数。
 	// 先判断长度再按下标取值，避免没有参数时越界。
 	if len(os.Args) > 1 {
@@ -37,7 +45,7 @@ func main() {
 			runHook(os.Args[2:])
 			return
 		case "configure-hooks":
-			runConfigureHooks()
+			runConfigureHooks(os.Args[2:])
 			return
 		case "daemon":
 			runDaemon(os.Args[2:])
@@ -47,6 +55,34 @@ func main() {
 	// 没写子命令，或第一个参数是 -listen 这类 flag 时，按 daemon 启动。
 	// 没有任何额外参数时 os.Args[1:] 是空切片，不会越界。
 	runDaemon(os.Args[1:])
+}
+
+func printUsage(output *os.File) {
+	name := os.Args[0]
+	fmt.Fprintf(output, `AgentMate collects Codex and Claude Code lifecycle hooks and reports agent session status.
+
+Usage:
+  %s [daemon] [options]
+  %s hook --provider codex|claude [options]
+  %s configure-hooks [--replace-hooks]
+  %s --help
+
+Commands:
+  daemon           Run the local HTTP daemon (default command)
+  hook             Process a provider hook event from stdin
+  configure-hooks  Install hooks for detected providers
+
+Daemon options:
+  -listen string             Listen address (default 127.0.0.1:8765)
+  -session-timeout duration  Session inactivity timeout (default 5m)
+
+Hook options:
+  -provider string  Provider name: codex or claude (required)
+  -endpoint string  Event endpoint (default from AGENTMATE_ENDPOINT or 127.0.0.1:8765)
+
+Configure-hooks options:
+  --replace-hooks   Replace existing hooks instead of merging them
+`, name, name, name, name)
 }
 
 func runDaemon(args []string) {
@@ -59,8 +95,7 @@ func runDaemon(args []string) {
 	listen := fs.String("listen", "127.0.0.1:8765", "listen address")
 	timeout := fs.Duration("session-timeout", 5*time.Minute, "session inactivity timeout")
 	_ = fs.Parse(args) // ExitOnError 模式下解析失败会直接退出，这里的 error 到不了。
-	// slog 是标准库的结构化日志。TextHandler 把每条日志打成 "key=value" 文本。
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	logger := slog.New(plainlog.New(os.Stdout, slog.LevelInfo))
 	// NewManager 返回 *Manager。方法定义在指针接收者上，
 	// 这样 HTTP 处理和后台扫描共享同一份会话表，而不是各自拿到一份拷贝。
 	manager := service.NewManager(*timeout, logger)
@@ -70,11 +105,11 @@ func runDaemon(args []string) {
 	defer close(stop) // defer 把调用推迟到当前函数返回时执行，用来通知后台 goroutine 退出。
 	// go 启动一个 goroutine（由运行时调度的轻量线程）。RunExpiry 会一直循环，直到 stop 被关闭。
 	go manager.RunExpiry(stop, 30*time.Second)
-	logger.Info("agentmate daemon starting", "listen", *listen, "session_timeout", timeout.String())
+	logger.Info(fmt.Sprintf("AgentMate daemon starting on %s (session timeout %s)", *listen, timeout.String()))
 	// ListenAndServe 阻塞服务请求。第二个参数是 http.Handler，也就是路由。
 	// 它只在监听失败时返回，例如端口被占用。
 	if err := http.ListenAndServe(*listen, httpapi.New(manager, logger)); err != nil {
-		logger.Error("daemon stopped", "error", err)
+		logger.Error(fmt.Sprintf("AgentMate daemon stopped: %v", err))
 		os.Exit(1)
 	}
 }
@@ -99,7 +134,14 @@ func runHook(args []string) {
 	}
 }
 
-func runConfigureHooks() {
+func runConfigureHooks(args []string) {
+	fs := flag.NewFlagSet("configure-hooks", flag.ExitOnError)
+	replaceHooks := fs.Bool("replace-hooks", false, "replace existing hooks instead of merging them")
+	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "configure-hooks: unexpected arguments")
+		os.Exit(2)
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -112,7 +154,7 @@ func runConfigureHooks() {
 	}
 	// LookPath 是变量，类型为 func(string) (string, error)，默认指向 exec.LookPath。
 	// 生产代码用它在 PATH 里找 claude / codex；测试可以换成假实现。
-	if err := install.ConfigureHooks(home, install.LookPath, executable, os.Stdout); err != nil {
+	if err := install.ConfigureHooks(home, install.LookPath, executable, os.Stdout, *replaceHooks); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

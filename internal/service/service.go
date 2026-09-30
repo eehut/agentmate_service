@@ -1,4 +1,4 @@
-// Package service 在内存中维护会话表：接收事件、汇总状态，并把超时会话标成 offline。
+// Package service 在内存中维护会话表：接收事件、汇总状态并检查进程与活动超时。
 // 进程退出后这些数据会消失，不会写磁盘。
 package service
 
@@ -10,20 +10,23 @@ import (
 	"time"
 
 	"agentmate/internal/model"
+	"agentmate/internal/process"
 )
 
 // Manager 是会话表。HTTP 处理和过期扫描会并发访问它，所以用读写锁保护 map。
 // Go 的 map 本身不是并发安全的，多个 goroutine 同时读写会 panic。
 type Manager struct {
-	mu       sync.RWMutex // RLock 允许多个读者；Lock 独占，用于修改。
-	sessions map[string]model.Session
-	timeout  time.Duration
-	logger   *slog.Logger
+	mu          sync.RWMutex // RLock 允许多个读者；Lock 独占，用于修改。
+	sessions    map[string]model.Session
+	timeout     time.Duration
+	logger      *slog.Logger
+	closedTurns map[string]map[string]struct{}
+	isAlive     func(process.Identity) (bool, error)
 }
 
 // NewManager 返回指针。sessions 必须用 make 初始化，对 nil map 写入会 panic。
 func NewManager(timeout time.Duration, logger *slog.Logger) *Manager {
-	return &Manager{sessions: make(map[string]model.Session), timeout: timeout, logger: logger}
+	return &Manager{sessions: make(map[string]model.Session), closedTurns: make(map[string]map[string]struct{}), timeout: timeout, logger: logger, isAlive: process.Alive}
 }
 
 // Apply 把一条事件合并进会话表，并返回更新后的会话。
@@ -43,13 +46,36 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	key := event.Provider + ":" + event.SessionID
 
 	m.mu.Lock()
-	defer m.mu.Unlock() // 无论下面从哪一行 return，锁都会被释放。
+	defer m.mu.Unlock()          // 无论下面从哪一行 return，锁都会被释放。
 	s, exists := m.sessions[key] // map 读取返回 (值, 是否存在)。不存在时 s 是 Session 的零值。
 	if !exists {
-		s = model.Session{Provider: event.Provider, SessionID: event.SessionID, FirstSeenAt: now}
-		m.logger.Info("session created", "provider", event.Provider, "session_id", event.SessionID)
+		s = model.Session{Provider: event.Provider, SessionID: event.SessionID, FirstSeenAt: now, State: model.StateInitializing}
+		m.logger.Info(fmt.Sprintf("Session %s created for %s", event.SessionID, event.Provider))
+	}
+	if s.State == model.StateEnded && event.Event != model.EventStarted {
+		return s, nil
+	}
+	if event.TurnID != "" && event.Event == model.EventWorking {
+		if _, closed := m.closedTurns[key][event.TurnID]; closed {
+			return s, nil
+		}
 	}
 	oldState := s.State
+	if event.ProcessPID > 1 && event.ProcessStart != "" && event.Provider == "codex" {
+		s.ProcessPID, s.ProcessStart = event.ProcessPID, event.ProcessStart
+	}
+	if event.TurnID != "" {
+		s.LastTurnID = event.TurnID
+		if event.Event == model.EventCompleted {
+			if m.closedTurns[key] == nil {
+				m.closedTurns[key] = make(map[string]struct{})
+			}
+			m.closedTurns[key][event.TurnID] = struct{}{}
+			if len(m.closedTurns[key]) > 32 {
+				m.closedTurns[key] = map[string]struct{}{event.TurnID: {}}
+			}
+		}
+	}
 	if event.CWD != "" {
 		s.CWD = event.CWD
 	}
@@ -61,12 +87,13 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	}
 	// Go 允许一次给多个字段赋值，顺序与左侧一一对应。
 	s.LastEventAt, s.LastEvent, s.LastSourceHook = now, event.Event, event.SourceHook
-	if event.Event != model.EventHeartbeat {
+	compactStart := exists && event.Event == model.EventStarted && event.Payload["source"] == "compact"
+	if event.Event != model.EventHeartbeat && !compactStart {
 		// 心跳只刷新 LastEventAt，不改变当前状态。
 		s.State = stateForEvent(event.Event)
 	}
 	if oldState != s.State {
-		m.logger.Info("session state changed", "provider", s.Provider, "session_id", s.SessionID, "from", oldState, "to", s.State)
+		m.logger.Info(fmt.Sprintf("Session %s (%s) changed from %s to %s", s.SessionID, s.Provider, oldState, s.State))
 	}
 	// map 里存的是结构体值，不是指针。改完局部变量 s 后必须写回，否则修改会丢失。
 	m.sessions[key] = s
@@ -88,9 +115,8 @@ func (m *Manager) Snapshot() model.Status {
 		return sessions[i].Provider+sessions[i].SessionID < sessions[j].Provider+sessions[j].SessionID
 	})
 	overall := "idle"
-	// 按严重程度从高到低看：有失败就报失败，否则看权限、等待输入、工作中、离线。
-	// 全是 completed / cancelled 时保持 idle。
-	for _, state := range []string{model.StateFailed, model.StatePermissionRequired, model.StateWaitingForInput, model.StateWorking, model.StateOffline} {
+	// 展示时优先呈现需要处理或有异常的会话。
+	for _, state := range []string{model.StateFailed, model.StatePermissionRequired, model.StateWaitingForInput, model.StateWorking, model.StateStale, model.StateReady, model.StateInitializing, model.StateOffline} {
 		if counts[state] > 0 {
 			overall = state
 			break
@@ -99,19 +125,35 @@ func (m *Manager) Snapshot() model.Status {
 	return model.Status{OverallState: overall, Total: len(sessions), Counts: counts, Sessions: sessions}
 }
 
-// Expire 把超过 timeout 仍无新事件的活跃会话改成 offline，返回本次改变的数量。
+// Expire checks associated CLI processes and marks quiet working sessions stale.
 func (m *Manager) Expire(now time.Time) int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	changed := 0
 	for key, s := range m.sessions {
-		if s.State == model.StateWorking || s.State == model.StateWaitingForInput || s.State == model.StatePermissionRequired {
-			if now.Sub(s.LastEventAt) >= m.timeout {
-				s.State = model.StateOffline
-				m.sessions[key] = s // range 拿到的 s 是副本，改状态后要写回 map。
+		if s.State == model.StateEnded || s.State == model.StateCancelled {
+			continue
+		}
+		if s.ProcessPID > 1 {
+			alive, err := m.isAlive(process.Identity{PID: s.ProcessPID, Start: s.ProcessStart})
+			if err == nil && !alive {
+				oldState := s.State
+				s.State = model.StateEnded
+				s.LastEvent = model.EventEnded
+				s.LastSourceHook = ""
+				s.LastMessage = "Codex process exited"
+				s.LastEventAt = now
+				m.sessions[key] = s
 				changed++
-				m.logger.Info("session became offline", "provider", s.Provider, "session_id", s.SessionID)
+				m.logger.Info(fmt.Sprintf("Session %s (%s) changed from %s to ended (process exited)", s.SessionID, s.Provider, oldState))
+				continue
 			}
+		}
+		if s.State == model.StateWorking && now.Sub(s.LastEventAt) >= m.timeout {
+			s.State = model.StateStale
+			m.sessions[key] = s
+			changed++
+			m.logger.Info(fmt.Sprintf("Session %s (%s) changed from working to stale", s.SessionID, s.Provider))
 		}
 	}
 	return changed
@@ -135,7 +177,7 @@ func (m *Manager) RunExpiry(stop <-chan struct{}, interval time.Duration) {
 
 func validEvent(event string) bool {
 	switch event {
-	case model.EventStarted, model.EventWorking, model.EventWaitingForInput, model.EventPermissionRequired, model.EventCompleted, model.EventFailed, model.EventCancelled, model.EventHeartbeat:
+	case model.EventStarted, model.EventWorking, model.EventWaitingForInput, model.EventPermissionRequired, model.EventCompleted, model.EventFailed, model.EventCancelled, model.EventHeartbeat, model.EventEnded:
 		return true
 	}
 	return false
@@ -144,14 +186,16 @@ func validEvent(event string) bool {
 // stateForEvent 把事件收成会话状态。心跳在 Apply 里被单独处理，不会走到这里改变状态。
 func stateForEvent(event string) string {
 	switch event {
-	case model.EventStarted, model.EventWorking, model.EventHeartbeat:
+	case model.EventStarted, model.EventCompleted:
+		return model.StateReady
+	case model.EventWorking, model.EventHeartbeat:
 		return model.StateWorking
 	case model.EventWaitingForInput:
 		return model.StateWaitingForInput
 	case model.EventPermissionRequired:
 		return model.StatePermissionRequired
-	case model.EventCompleted:
-		return model.StateCompleted
+	case model.EventEnded:
+		return model.StateEnded
 	case model.EventFailed:
 		return model.StateFailed
 	case model.EventCancelled:

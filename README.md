@@ -16,6 +16,20 @@ To build for macOS, use `GOOS=darwin GOARCH=arm64` for Apple Silicon or `GOOS=da
 ./scripts/install.sh ./agentmate
 ```
 
+If existing hooks should be replaced, use:
+
+```bash
+./scripts/install.sh --replace-hooks ./agentmate
+```
+
+This option replaces the entire `hooks` object in existing Claude Code and Codex JSON settings, and removes inline hooks from `~/.codex/config.toml`. Other settings are preserved. Each existing configuration file is backed up as `*.agentmate-TIMESTAMP.bak` before it is changed. Without this option, JSON hooks are merged; an existing Codex inline hook configuration stops setup and requires manual merging.
+
+After installing the binary, the option can also be used directly:
+
+```bash
+~/.agentmate/bin/agentmate configure-hooks --replace-hooks
+```
+
 The installer supports macOS and Linux and copies AgentMate to `~/.agentmate/bin/agentmate`. Run it as your regular user without `sudo`. It prints system and binary checks, detected providers, configuration backups, and hook configuration writes as it proceeds. Hooks are configured for providers found on PATH (`codex` and/or `claude`) and call the installed executable by its absolute path, so they work even when `~/.agentmate/bin` is not on PATH.
 
 To run `agentmate` directly from a terminal, add `~/.agentmate/bin` to your shell PATH. For example, add `export PATH="$HOME/.agentmate/bin:$PATH"` to your shell startup file.
@@ -28,7 +42,7 @@ To run `agentmate` directly from a terminal, add `~/.agentmate/bin` to your shel
 
 The daemon listens on `127.0.0.1:8765` by default.
 
-Existing JSON settings are preserved and a timestamped backup is created before changing a configuration file. Codex may require reviewing and trusting the new hook with `/hooks`. If `~/.codex/config.toml` already contains inline hooks, configuration stops before changing either provider configuration and prints a manual-merge instruction.
+Codex may require reviewing and trusting the new hook with `/hooks`.
 
 ## Test an event manually
 
@@ -48,4 +62,6 @@ printf '%s' '{"session_id":"demo-1","cwd":"/tmp/demo","hook_event_name":"Session
   | ./agentmate hook --provider codex
 ```
 
-Session state is in memory only. Active sessions become `offline` after five minutes without an event by default; use `-session-timeout` to change it.
+Session state is in memory only. A new session starts as `initializing`; `SessionStart` moves it to `ready`, prompt and tool activity to `working`, and `Stop` or `Interrupt` back to `ready`. `PermissionRequest` is `permission_required`, and `SessionEnd` is `ended`. An explicit `waiting_for_input` event remains available for clients that can identify a real input request.
+
+While `working`, a session with no new event for five minutes becomes `stale` (status not recently updated); use `-session-timeout` to change this threshold. Idle `ready` and user-action states do not become stale merely because time passes. For a local Codex CLI, AgentMate also associates the session with the process during `SessionStart` and marks it `ended` if that process exits without a `SessionEnd` hook. Other clients depend on lifecycle hooks for exit detection. Re-run `configure-hooks` after upgrading so `SessionStart` and turn lifecycle hooks run synchronously; existing AgentMate hook entries are updated without removing other hooks.

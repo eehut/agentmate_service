@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"agentmate/internal/model"
+	"agentmate/internal/process"
 )
 
 // Payload 是两种 provider 共用的 hook 字段。JSON 里多出来的键会被忽略。
@@ -28,6 +29,7 @@ type Payload struct {
 	Error            string `json:"error"`
 	ErrorDetails     string `json:"error_details"`
 	Reason           string `json:"reason"`
+	TurnID           string `json:"turn_id"`
 }
 
 // Run 读取一份 hook 载荷并转发给 endpoint。
@@ -59,6 +61,11 @@ func Run(provider, endpoint string, input io.Reader, output io.Writer, errOut io
 		return nil
 	}
 	event.Payload = raw
+	if provider == "codex" && p.HookEventName == "SessionStart" {
+		if identity, found := process.Discover(); found {
+			event.ProcessPID, event.ProcessStart = identity.PID, identity.Start
+		}
+	}
 	body, err := json.Marshal(event)
 	if err != nil {
 		return err
@@ -89,7 +96,7 @@ func Run(provider, endpoint string, input io.Reader, output io.Writer, errOut io
 // 第二个返回值 ok 为 false 表示这个 hook 不需要上报，调用方应直接忽略。
 func mapEvent(provider string, p Payload) (model.AgentEvent, bool) {
 	h := p.HookEventName
-	e := model.AgentEvent{Provider: strings.ToLower(provider), SessionID: p.SessionID, CWD: p.CWD, SourceHook: h, Message: p.Message}
+	e := model.AgentEvent{Provider: strings.ToLower(provider), SessionID: p.SessionID, CWD: p.CWD, SourceHook: h, Message: p.Message, TurnID: p.TurnID}
 	switch h {
 	case "SessionStart":
 		e.Event = model.EventStarted
@@ -104,14 +111,14 @@ func mapEvent(provider string, p Payload) (model.AgentEvent, bool) {
 		}
 		e.Event = model.EventPermissionRequired
 	case "Stop":
-		e.Event = model.EventWaitingForInput
+		e.Event = model.EventCompleted
 	case "StopFailure":
 		// 多返回值可以同时赋值。消息优先用更详细的 error_details。
 		e.Event, e.Message = model.EventFailed, firstNonEmpty(p.ErrorDetails, p.Error)
 	case "Interrupt":
-		e.Event = model.EventWaitingForInput
+		e.Event = model.EventCompleted
 	case "SessionEnd":
-		e.Event = model.EventCancelled
+		e.Event = model.EventEnded
 		e.Message = p.Reason
 	default:
 		return e, false

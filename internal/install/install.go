@@ -1,5 +1,5 @@
 // Package install 把 hook 命令写进当前用户的 Claude Code / Codex 配置。
-// 只配置 PATH 里能找到的 provider；已有的 JSON 会先备份再合并，不会整文件覆盖。
+// 只配置 PATH 里能找到的 provider；已有 JSON 会先备份，再合并或替换 hooks。
 package install
 
 import (
@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 // LookPath 默认是 exec.LookPath，在 PATH 中查找可执行文件。
@@ -20,7 +22,7 @@ var LookPath = exec.LookPath
 // ConfigureHooks 为 home 目录下已安装的 provider 写入 hook。
 // lookPath 的类型是 func(string) (string, error)，和 exec.LookPath 的签名一致。
 // executable 是 hook 里要调用的 agentmate 绝对路径。
-func ConfigureHooks(home string, lookPath func(string) (string, error), executable string, output io.Writer) error {
+func ConfigureHooks(home string, lookPath func(string) (string, error), executable string, output io.Writer, replaceHooks bool) error {
 	claudePath, claudeErr := lookPath("claude")
 	codexPath, codexErr := lookPath("codex")
 	hasClaude := claudeErr == nil
@@ -31,23 +33,14 @@ func ConfigureHooks(home string, lookPath func(string) (string, error), executab
 	if hasCodex {
 		config := filepath.Join(home, ".codex", "config.toml")
 		fmt.Fprintf(output, "检查 Codex 配置：%s\n", config)
-		if data, err := os.ReadFile(config); err == nil && strings.Contains(string(data), "[hooks") {
-			fmt.Fprintf(output, "Codex 配置检查失败：%s 已包含内联 hooks。\n", config)
-			// Codex 的 config.toml 里若已有内联 hooks，自动合并容易写坏 TOML，所以直接停下来。
-			return fmt.Errorf("Codex config.toml already contains hooks; merge the generated hooks into %s manually", config)
-		} else if err != nil && !os.IsNotExist(err) {
-			fmt.Fprintf(output, "读取 Codex 配置失败：%s。\n", config)
-			// 文件不存在是正常情况；权限错误等其他错误要返回。
-			// %w 保留原始错误，调用方可以用 errors.Is 判断。
-			return fmt.Errorf("inspect Codex config.toml: %w", err)
-		} else {
-			fmt.Fprintf(output, "Codex 配置检查通过：未发现内联 hooks（%s）。\n", config)
+		if err := configureCodexTOML(config, replaceHooks, output); err != nil {
+			return err
 		}
 	}
 
 	if hasClaude {
 		path := filepath.Join(home, ".claude", "settings.json")
-		if err := installJSON(path, claudeHook(executable), "Claude Code", output); err != nil {
+		if err := installJSON(path, claudeHook(executable), "Claude Code", output, replaceHooks); err != nil {
 			return fmt.Errorf("install Claude Code hooks: %w", err)
 		}
 	} else {
@@ -55,12 +48,49 @@ func ConfigureHooks(home string, lookPath func(string) (string, error), executab
 	}
 	if hasCodex {
 		path := filepath.Join(home, ".codex", "hooks.json")
-		if err := installJSON(path, codexHook(executable), "Codex", output); err != nil {
+		if err := installJSON(path, codexHook(executable), "Codex", output, replaceHooks); err != nil {
 			return fmt.Errorf("install Codex hooks: %w", err)
 		}
 	} else {
 		fmt.Fprintln(output, "跳过 Codex hooks：PATH 中未找到 codex。")
 	}
+	return nil
+}
+
+func configureCodexTOML(path string, replaceHooks bool, output io.Writer) error {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		fmt.Fprintf(output, "Codex 配置检查通过：未发现内联 hooks（%s）。\n", path)
+		return nil
+	}
+	if err != nil {
+		fmt.Fprintf(output, "读取 Codex 配置失败：%s。\n", path)
+		return fmt.Errorf("inspect Codex config.toml: %w", err)
+	}
+	root := map[string]any{}
+	if err := toml.Unmarshal(data, &root); err != nil {
+		return fmt.Errorf("parse Codex config.toml %s: %w", path, err)
+	}
+	if _, exists := root["hooks"]; !exists {
+		fmt.Fprintf(output, "Codex 配置检查通过：未发现内联 hooks（%s）。\n", path)
+		return nil
+	}
+	if !replaceHooks {
+		fmt.Fprintf(output, "Codex 配置检查失败：%s 已包含内联 hooks。\n", path)
+		return fmt.Errorf("Codex config.toml contains inline hooks; merge generated hooks into %s manually", path)
+	}
+	delete(root, "hooks")
+	updated, err := toml.Marshal(root)
+	if err != nil {
+		return fmt.Errorf("encode Codex config.toml %s: %w", path, err)
+	}
+	if err := backupExisting(path, output); err != nil {
+		return err
+	}
+	if err := os.WriteFile(path, updated, 0600); err != nil {
+		return fmt.Errorf("write Codex config.toml %s: %w", path, err)
+	}
+	fmt.Fprintf(output, "已移除 Codex config.toml 内联 hooks：%s\n", path)
 	return nil
 }
 
@@ -73,7 +103,7 @@ func printProviderCheck(output io.Writer, name, path string, found bool) {
 }
 
 // installJSON 把 additions 里的 hooks 合并进 path。文件已存在时先做带时间戳的备份。
-func installJSON(path string, additions map[string]any, provider string, output io.Writer) error {
+func installJSON(path string, additions map[string]any, provider string, output io.Writer, replaceHooks bool) error {
 	fmt.Fprintf(output, "准备 %s hooks 配置：%s\n", provider, path)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		fmt.Fprintf(output, "创建配置目录失败：%s。\n", filepath.Dir(path))
@@ -81,10 +111,17 @@ func installJSON(path string, additions map[string]any, provider string, output 
 	}
 	root := map[string]any{}
 	if data, err := os.ReadFile(path); err == nil {
-		fmt.Fprintf(output, "发现已有配置：%s，将合并 hooks。\n", path)
+		if replaceHooks {
+			fmt.Fprintf(output, "发现已有配置：%s，将替换 hooks。\n", path)
+		} else {
+			fmt.Fprintf(output, "发现已有配置：%s，将合并 hooks。\n", path)
+		}
 		if err := json.Unmarshal(data, &root); err != nil {
 			fmt.Fprintf(output, "配置解析失败：%s。\n", path)
 			return fmt.Errorf("parse %s: %w", path, err)
+		}
+		if root == nil {
+			root = map[string]any{}
 		}
 	} else if !os.IsNotExist(err) {
 		fmt.Fprintf(output, "读取配置失败：%s。\n", path)
@@ -92,19 +129,13 @@ func installJSON(path string, additions map[string]any, provider string, output 
 	} else {
 		fmt.Fprintf(output, "未发现已有配置，将创建：%s。\n", path)
 	}
-	mergeHooks(root, additions)
-	if _, err := os.Stat(path); err == nil {
-		// 时间格式串 20060102-150405 是 Go 的参考时间：必须写成 2006-01-02 15:04:05 这一个时刻的数字。
-		backup := path + ".agentmate-" + time.Now().Format("20060102-150405") + ".bak"
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(backup, data, 0600); err != nil {
-			fmt.Fprintf(output, "创建配置备份失败：%s。\n", backup)
-			return err
-		}
-		fmt.Fprintf(output, "已创建配置备份：%s\n", backup)
+	if replaceHooks {
+		root["hooks"] = additions["hooks"]
+	} else {
+		mergeHooks(root, additions)
+	}
+	if err := backupExisting(path, output); err != nil {
+		return err
 	}
 	data, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
@@ -120,6 +151,23 @@ func installJSON(path string, additions map[string]any, provider string, output 
 	return nil
 }
 
+func backupExisting(path string, output io.Writer) error {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	backup := path + ".agentmate-" + time.Now().Format("20060102-150405.000000000") + ".bak"
+	if err := os.WriteFile(backup, data, 0600); err != nil {
+		fmt.Fprintf(output, "创建配置备份失败：%s。\n", backup)
+		return err
+	}
+	fmt.Fprintf(output, "已创建配置备份：%s\n", backup)
+	return nil
+}
+
 // mergeHooks 按事件名合并 hooks 数组。相同的条目不会重复追加。
 func mergeHooks(root, additions map[string]any) {
 	// 类型断言 x.(T) 判断接口里的动态值是不是类型 T。
@@ -132,6 +180,17 @@ func mergeHooks(root, additions map[string]any) {
 	newHooks, _ := additions["hooks"].(map[string]any)
 	for event, value := range newHooks {
 		entries, _ := hooks[event].([]any)
+		// Replace an older AgentMate handler even if its async setting changed.
+		for _, candidate := range value.([]any) {
+			command := hookCommand(candidate)
+			filtered := entries[:0]
+			for _, existing := range entries {
+				if command == "" || hookCommand(existing) != command {
+					filtered = append(filtered, existing)
+				}
+			}
+			entries = filtered
+		}
 		// additions 由本包的 claudeHook / codexHook 构造，value 一定是 []any，
 		// 所以这里用会 panic 的单返回值断言：如果类型错了，说明调用方写错了。
 		for _, entry := range value.([]any) {
@@ -141,6 +200,17 @@ func mergeHooks(root, additions map[string]any) {
 		}
 		hooks[event] = entries
 	}
+}
+
+func hookCommand(entry any) string {
+	group, _ := entry.(map[string]any)
+	handlers, _ := group["hooks"].([]any)
+	if len(handlers) != 1 {
+		return ""
+	}
+	handler, _ := handlers[0].(map[string]any)
+	command, _ := handler["command"].(string)
+	return command
 }
 
 // containsJSON 用序列化后的文本比较两个 JSON 值。
@@ -172,8 +242,12 @@ func claudeHook(executable string) map[string]any {
 
 func codexHook(executable string) map[string]any {
 	return map[string]any{"hooks": map[string]any{
-		"SessionStart": []any{handler(command(executable, "codex"))}, "UserPromptSubmit": []any{handler(command(executable, "codex"))}, "PreToolUse": []any{handler(command(executable, "codex"))}, "PostToolUse": []any{handler(command(executable, "codex"))}, "PermissionRequest": []any{handler(command(executable, "codex"))}, "Stop": []any{handler(command(executable, "codex"))}, "Interrupt": []any{handler(command(executable, "codex"))}, "SessionEnd": []any{handler(command(executable, "codex"))},
+		"SessionStart": []any{syncHandler(command(executable, "codex"))}, "UserPromptSubmit": []any{syncHandler(command(executable, "codex"))}, "PreToolUse": []any{handler(command(executable, "codex"))}, "PostToolUse": []any{handler(command(executable, "codex"))}, "PermissionRequest": []any{syncHandler(command(executable, "codex"))}, "Stop": []any{syncHandler(command(executable, "codex"))}, "Interrupt": []any{syncHandler(command(executable, "codex"))}, "SessionEnd": []any{syncHandler(command(executable, "codex"))},
 	}}
+}
+
+func syncHandler(command string) map[string]any {
+	return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "timeout": 2}}}
 }
 
 // handler 生成一条异步 command hook。timeout 单位是秒，超时后 agent 不再等待这条命令。
