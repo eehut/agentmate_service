@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"agentmate/internal/adapter"
 	"agentmate/internal/model"
 	"agentmate/internal/process"
 )
@@ -61,7 +62,7 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	}
 	oldState := s.State
 	oldPID, oldProcessStart := s.ProcessPID, s.ProcessStart
-	if event.ProcessPID > 1 && event.ProcessStart != "" && (event.Provider == "codex" || event.Provider == "claude") {
+	if _, known := adapter.Get(event.Provider); known && event.ProcessPID > 1 && event.ProcessStart != "" {
 		s.ProcessPID, s.ProcessStart = event.ProcessPID, event.ProcessStart
 	}
 	if event.TurnID != "" {
@@ -173,7 +174,7 @@ func sessionLogLabel(s model.Session) string {
 	label := fmt.Sprintf("Session %s (%s", id, s.Provider)
 	if s.ProcessPID > 1 {
 		label += fmt.Sprintf(", pid=%d", s.ProcessPID)
-	} else if s.Provider == "codex" || s.Provider == "claude" {
+	} else if _, known := adapter.Get(s.Provider); known {
 		label += ", pid=unavailable"
 	}
 	if s.CWD != "" {

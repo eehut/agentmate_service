@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"agentmate/internal/adapter"
 )
 
 func discoverByCWD(provider, cwd string) (Identity, bool) {
-	if cwd == "" || (provider != "codex" && provider != "claude") {
+	if _, ok := adapter.Get(provider); cwd == "" || !ok {
 		return Identity{}, false
 	}
 	entries, err := os.ReadDir("/proc")

@@ -1,13 +1,14 @@
 package hook
 
 import (
+	"agentmate/internal/adapter"
 	"io"
 	"strings"
 	"testing"
 )
 
 func TestMapEvent(t *testing.T) {
-	event, ok := mapEvent("codex", Payload{SessionID: "s1", CWD: "/tmp/project", HookEventName: "PreToolUse"})
+	event, ok := adapter.CodexAdapter{}.MapEvent(Payload{SessionID: "s1", CWD: "/tmp/project", HookEventName: "PreToolUse"})
 	if !ok || event.Event != "working" || event.SessionID != "s1" || event.CWD != "/tmp/project" {
 		t.Fatalf("unexpected event: %+v, ok=%v", event, ok)
 	}
@@ -15,7 +16,7 @@ func TestMapEvent(t *testing.T) {
 
 func TestCodexLifecycleMapping(t *testing.T) {
 	for hook, want := range map[string]string{"SessionStart": "started", "Stop": "completed", "Interrupt": "completed", "SessionEnd": "ended", "PermissionRequest": "permission_required"} {
-		event, ok := mapEvent("codex", Payload{SessionID: "s1", HookEventName: hook, TurnID: "t1"})
+		event, ok := adapter.CodexAdapter{}.MapEvent(Payload{SessionID: "s1", HookEventName: hook, TurnID: "t1"})
 		if !ok || event.Event != want || event.TurnID != "t1" {
 			t.Fatalf("hook %s: event=%+v ok=%v", hook, event, ok)
 		}

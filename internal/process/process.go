@@ -3,8 +3,8 @@ package process
 
 import (
 	"os"
-	"path/filepath"
-	"strings"
+
+	"agentmate/internal/adapter"
 )
 
 type Identity struct {
@@ -16,6 +16,9 @@ type Identity struct {
 // CLI process whose PWD matches the session cwd. The latter handles hooks
 // dispatched by a shared app-server.
 func Discover(provider, cwd string) (Identity, bool) {
+	if _, ok := adapter.Get(provider); !ok {
+		return Identity{}, false
+	}
 	if id, ok := discoverFrom(provider, os.Getppid(), details); ok {
 		return id, true
 	}
@@ -23,6 +26,10 @@ func Discover(provider, cwd string) (Identity, bool) {
 }
 
 func discoverFrom(provider string, pid int, lookup func(int) (int, string, string, error)) (Identity, bool) {
+	a, ok := adapter.Get(provider)
+	if !ok {
+		return Identity{}, false
+	}
 	for range 16 {
 		if pid <= 1 {
 			break
@@ -33,10 +40,10 @@ func discoverFrom(provider string, pid int, lookup func(int) (int, string, strin
 		}
 		// The app-server serves multiple clients. Its parent may be the CLI that
 		// launched it, which still does not identify this hook's session.
-		if provider == "codex" && isAppServer(command) {
+		if a.IsProcessBoundary(command) {
 			break
 		}
-		if isCLI(provider, command) {
+		if a.IsCLI(command) {
 			return Identity{PID: pid, Start: start}, true
 		}
 		if parent == pid {
@@ -48,54 +55,8 @@ func discoverFrom(provider string, pid int, lookup func(int) (int, string, strin
 }
 
 func isCLI(provider, command string) bool {
-	switch provider {
-	case "codex":
-		return isCodex(command)
-	case "claude":
-		return isClaude(command)
-	default:
-		return false
-	}
-}
-
-func isCodex(command string) bool {
-	fields := codexCommand(command)
-	return len(fields) > 0 && (len(fields) == 1 || fields[1] != "app-server")
-}
-
-func isAppServer(command string) bool {
-	fields := codexCommand(command)
-	return len(fields) > 1 && fields[1] == "app-server"
-}
-
-func codexCommand(command string) []string {
-	fields := strings.Fields(command)
-	if len(fields) == 0 {
-		return nil
-	}
-	name := filepath.Base(fields[0])
-	if name != "codex" && name != "codex.exe" {
-		return nil
-	}
-	return fields
-}
-
-func isClaude(command string) bool {
-	fields := strings.Fields(command)
-	if len(fields) == 0 {
-		return false
-	}
-	name := filepath.Base(fields[0])
-	if name == "claude" || name == "claude.exe" {
-		return true
-	}
-	// npm installs Claude Code as a Node CLI under this package path.
-	for _, field := range fields[1:] {
-		if strings.Contains(filepath.ToSlash(field), "/@anthropic-ai/claude-code/") && strings.HasSuffix(field, "cli.js") {
-			return true
-		}
-	}
-	return false
+	a, ok := adapter.Get(provider)
+	return ok && a.IsCLI(command)
 }
 
 type candidate struct {

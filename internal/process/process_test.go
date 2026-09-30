@@ -1,6 +1,7 @@
 package process
 
 import (
+	"agentmate/internal/adapter"
 	"os"
 	"testing"
 )
@@ -15,7 +16,7 @@ func TestCodexCommandIdentification(t *testing.T) {
 		"/bin/sh -c '/opt/agentmate hook --provider codex'": false,
 		"agentmate hook --provider codex":                   false,
 	} {
-		if got := isCodex(command); got != want {
+		if got := (adapter.CodexAdapter{}).IsCLI(command); got != want {
 			t.Errorf("isCodex(%q) = %v", command, got)
 		}
 	}
@@ -74,7 +75,7 @@ func TestClaudeCLIIdentification(t *testing.T) {
 		"node /tmp/claude-tools/run.js":    false,
 		"agentmate hook --provider claude": false,
 	} {
-		if got := isClaude(command); got != want {
+		if got := (adapter.ClaudeAdapter{}).IsCLI(command); got != want {
 			t.Errorf("isClaude(%q) = %v, want %v", command, got, want)
 		}
 	}

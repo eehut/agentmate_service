@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"agentmate/internal/adapter"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -23,36 +24,31 @@ var LookPath = exec.LookPath
 // lookPath 的类型是 func(string) (string, error)，和 exec.LookPath 的签名一致。
 // executable 是 hook 里要调用的 agentmate 绝对路径。
 func ConfigureHooks(home string, lookPath func(string) (string, error), executable string, output io.Writer, replaceHooks bool) error {
-	claudePath, claudeErr := lookPath("claude")
-	codexPath, codexErr := lookPath("codex")
-	hasClaude := claudeErr == nil
-	hasCodex := codexErr == nil
-	printProviderCheck(output, "Claude Code", claudePath, hasClaude)
-	printProviderCheck(output, "Codex", codexPath, hasCodex)
-
-	if hasCodex {
-		config := filepath.Join(home, ".codex", "config.toml")
-		fmt.Fprintf(output, "检查 Codex 配置：%s\n", config)
-		if err := configureCodexTOML(config, replaceHooks, output); err != nil {
+	installed := map[string]bool{}
+	for _, a := range adapter.All() {
+		path, err := lookPath(a.CLIName())
+		installed[a.Name()] = err == nil
+		printProviderCheck(output, a.DisplayName(), path, err == nil)
+	}
+	// Check legacy configurations before writing any provider's JSON file.
+	for _, a := range adapter.All() {
+		if !installed[a.Name()] || a.LegacyTOMLPath(home) == "" {
+			continue
+		}
+		path := a.LegacyTOMLPath(home)
+		fmt.Fprintf(output, "检查 %s 配置：%s\n", a.DisplayName(), path)
+		if err := configureCodexTOML(path, replaceHooks, output); err != nil {
 			return err
 		}
 	}
-
-	if hasClaude {
-		path := filepath.Join(home, ".claude", "settings.json")
-		if err := installJSON(path, claudeHook(executable), "Claude Code", output, replaceHooks); err != nil {
-			return fmt.Errorf("install Claude Code hooks: %w", err)
+	for _, a := range adapter.All() {
+		if !installed[a.Name()] {
+			fmt.Fprintf(output, "跳过 %s hooks：PATH 中未找到 %s。\n", a.DisplayName(), a.CLIName())
+			continue
 		}
-	} else {
-		fmt.Fprintln(output, "跳过 Claude Code hooks：PATH 中未找到 claude。")
-	}
-	if hasCodex {
-		path := filepath.Join(home, ".codex", "hooks.json")
-		if err := installJSON(path, codexHook(executable), "Codex", output, replaceHooks); err != nil {
-			return fmt.Errorf("install Codex hooks: %w", err)
+		if err := installJSON(a.ConfigPath(home), a.Hooks(executable), a.DisplayName(), output, replaceHooks); err != nil {
+			return fmt.Errorf("install %s hooks: %w", a.DisplayName(), err)
 		}
-	} else {
-		fmt.Fprintln(output, "跳过 Codex hooks：PATH 中未找到 codex。")
 	}
 	return nil
 }
@@ -71,7 +67,19 @@ func configureCodexTOML(path string, replaceHooks bool, output io.Writer) error 
 	if err := toml.Unmarshal(data, &root); err != nil {
 		return fmt.Errorf("parse Codex config.toml %s: %w", path, err)
 	}
-	if _, exists := root["hooks"]; !exists {
+	hooks, exists := root["hooks"].(map[string]any)
+	if !exists {
+		fmt.Fprintf(output, "Codex 配置检查通过：未发现内联 hooks（%s）。\n", path)
+		return nil
+	}
+	hasInlineHooks := false
+	for name := range hooks {
+		if name != "state" {
+			hasInlineHooks = true
+			break
+		}
+	}
+	if !hasInlineHooks {
 		fmt.Fprintf(output, "Codex 配置检查通过：未发现内联 hooks（%s）。\n", path)
 		return nil
 	}
@@ -79,7 +87,14 @@ func configureCodexTOML(path string, replaceHooks bool, output io.Writer) error 
 		fmt.Fprintf(output, "Codex 配置检查失败：%s 已包含内联 hooks。\n", path)
 		return fmt.Errorf("Codex config.toml contains inline hooks; merge generated hooks into %s manually", path)
 	}
-	delete(root, "hooks")
+	for name := range hooks {
+		if name != "state" {
+			delete(hooks, name)
+		}
+	}
+	if len(hooks) == 0 {
+		delete(root, "hooks")
+	}
 	updated, err := toml.Marshal(root)
 	if err != nil {
 		return fmt.Errorf("encode Codex config.toml %s: %w", path, err)
@@ -191,7 +206,7 @@ func mergeHooks(root, additions map[string]any) {
 			}
 			entries = filtered
 		}
-		// additions 由本包的 claudeHook / codexHook 构造，value 一定是 []any，
+		// additions 由 adapter.Hooks 构造，value 一定是 []any，
 		// 所以这里用会 panic 的单返回值断言：如果类型错了，说明调用方写错了。
 		for _, entry := range value.([]any) {
 			if !containsJSON(entries, entry) {
@@ -233,22 +248,6 @@ func command(executable, provider string) string {
 // shellQuote 用单引号包住路径，避免路径中的空格被 shell 拆开。
 // 单引号本身使用 POSIX shell 的闭引号、转义、重开引号写法。
 func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'" }
-
-func claudeHook(executable string) map[string]any {
-	return map[string]any{"hooks": map[string]any{
-		"SessionStart": []any{handler(command(executable, "claude"))}, "UserPromptSubmit": []any{handler(command(executable, "claude"))}, "PreToolUse": []any{handler(command(executable, "claude"))}, "PostToolUse": []any{handler(command(executable, "claude"))}, "PermissionRequest": []any{handler(command(executable, "claude"))}, "Notification": []any{handler(command(executable, "claude"))}, "Stop": []any{handler(command(executable, "claude"))}, "StopFailure": []any{handler(command(executable, "claude"))}, "SessionEnd": []any{handler(command(executable, "claude"))},
-	}}
-}
-
-func codexHook(executable string) map[string]any {
-	return map[string]any{"hooks": map[string]any{
-		"SessionStart": []any{syncHandler(command(executable, "codex"))}, "UserPromptSubmit": []any{syncHandler(command(executable, "codex"))}, "PreToolUse": []any{handler(command(executable, "codex"))}, "PostToolUse": []any{handler(command(executable, "codex"))}, "PermissionRequest": []any{syncHandler(command(executable, "codex"))}, "Stop": []any{syncHandler(command(executable, "codex"))}, "Interrupt": []any{syncHandler(command(executable, "codex"))}, "SessionEnd": []any{syncHandler(command(executable, "codex"))},
-	}}
-}
-
-func syncHandler(command string) map[string]any {
-	return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "timeout": 2}}}
-}
 
 // handler 生成一条异步 command hook。timeout 单位是秒，超时后 agent 不再等待这条命令。
 func handler(command string) map[string]any {

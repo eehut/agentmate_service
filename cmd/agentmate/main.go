@@ -75,6 +75,7 @@ Commands:
 Daemon options:
   -listen string             Listen address (default 127.0.0.1:8765)
   -session-timeout duration  Session inactivity timeout (default 5m)
+  -log-level string          Log level: debug, info, warn, or error (default info)
 
 Hook options:
   -provider string  Provider name: codex or claude (required)
@@ -94,8 +95,14 @@ func runDaemon(args []string) {
 	// 后面用 *listen、*timeout 解引用，拿到用户传入或默认的值。
 	listen := fs.String("listen", "127.0.0.1:8765", "listen address")
 	timeout := fs.Duration("session-timeout", 5*time.Minute, "session inactivity timeout")
+	logLevelName := fs.String("log-level", "info", "log level: debug, info, warn, or error")
 	_ = fs.Parse(args) // ExitOnError 模式下解析失败会直接退出，这里的 error 到不了。
-	logger := slog.New(plainlog.New(os.Stdout, slog.LevelInfo))
+	logLevel, err := parseLogLevel(*logLevelName)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agentmate daemon:", err)
+		os.Exit(2)
+	}
+	logger := slog.New(plainlog.New(os.Stdout, logLevel))
 	// NewManager 返回 *Manager。方法定义在指针接收者上，
 	// 这样 HTTP 处理和后台扫描共享同一份会话表，而不是各自拿到一份拷贝。
 	manager := service.NewManager(*timeout, logger)
@@ -111,6 +118,21 @@ func runDaemon(args []string) {
 	if err := http.ListenAndServe(*listen, httpapi.New(manager, logger)); err != nil {
 		logger.Error(fmt.Sprintf("AgentMate daemon stopped: %v", err))
 		os.Exit(1)
+	}
+}
+
+func parseLogLevel(value string) (slog.Level, error) {
+	switch value {
+	case "debug":
+		return slog.LevelDebug, nil
+	case "info":
+		return slog.LevelInfo, nil
+	case "warn":
+		return slog.LevelWarn, nil
+	case "error":
+		return slog.LevelError, nil
+	default:
+		return slog.LevelInfo, fmt.Errorf("invalid log level %q (want debug, info, warn, or error)", value)
 	}
 }
 

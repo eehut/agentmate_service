@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	_ "embed"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -10,6 +11,9 @@ import (
 	"agentmate/internal/model"
 	"agentmate/internal/service"
 )
+
+//go:embed index.html
+var indexHTML []byte
 
 // Server 保存处理请求所需的依赖。字段名小写，所以包外不能直接读写，
 // 只能通过 New 和下面的方法使用。
@@ -24,11 +28,27 @@ type Server struct {
 func New(manager *service.Manager, logger *slog.Logger) http.Handler {
 	s := &Server{manager: manager, logger: logger}
 	mux := http.NewServeMux() // ServeMux 按 URL 路径把请求分给不同处理函数。
+	mux.HandleFunc("/{$}", s.index)
 	mux.HandleFunc("/healthz", s.health)
 	mux.HandleFunc("/v1/events", s.events)
 	mux.HandleFunc("/v1/status", s.status)
 	mux.HandleFunc("/v1/sessions", s.sessions)
 	return logging(mux, logger)
+}
+
+func (s *Server) index(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(indexHTML)
 }
 
 // health 的接收者是 (s *Server)。指针接收者表示方法能访问并修改这份 Server，

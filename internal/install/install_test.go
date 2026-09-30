@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"agentmate/internal/adapter"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -66,7 +67,7 @@ func TestMergeHooksUpdatesOwnEntryWithoutDuplicatingOthers(t *testing.T) {
 	cmd := command("/tmp/agentmate", "codex")
 	custom := map[string]any{"hooks": []any{map[string]any{"type": "command", "command": "custom-hook"}}}
 	root := map[string]any{"hooks": map[string]any{"SessionStart": []any{handler(cmd), custom}}}
-	additions := map[string]any{"hooks": map[string]any{"SessionStart": []any{syncHandler(cmd)}}}
+	additions := adapter.CodexAdapter{}.Hooks("/tmp/agentmate")
 	mergeHooks(root, additions)
 	mergeHooks(root, additions)
 	entries := root["hooks"].(map[string]any)["SessionStart"].([]any)
@@ -102,6 +103,39 @@ func TestConfigureHooksRejectsInlineCodexHooksBeforeChanges(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home, ".claude", "settings.json")); !os.IsNotExist(err) {
 		t.Fatalf("Claude configuration should not be changed, err=%v", err)
+	}
+}
+
+func TestConfigureCodexTOMLPreservesHookTrustState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	state := "[hooks.state.\"/tmp/hooks.json:session_start:0:0\"]\ntrusted_hash = \"sha256:abc\"\n"
+	if err := os.WriteFile(path, []byte(state), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	if err := configureCodexTOML(path, false, &output); err != nil {
+		t.Fatalf("trust state alone should not count as inline hooks: %v", err)
+	}
+	if err := os.WriteFile(path, []byte("[[hooks.SessionStart]]\nmatcher = \"startup\"\n\n"+state), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := configureCodexTOML(path, true, &output); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config map[string]any
+	if err := toml.Unmarshal(data, &config); err != nil {
+		t.Fatal(err)
+	}
+	hooks := config["hooks"].(map[string]any)
+	if _, ok := hooks["SessionStart"]; ok {
+		t.Fatal("inline hook was not removed")
+	}
+	if _, ok := hooks["state"]; !ok {
+		t.Fatal("hook trust state was removed")
 	}
 }
 

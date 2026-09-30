@@ -2,6 +2,8 @@
 
 AgentMate is a local Go daemon that collects Codex and Claude Code lifecycle hooks and aggregates agent session status.
 
+Provider behavior lives in `internal/adapter`: `CodexAdapter` and `ClaudeAdapter` implement the same `Adapter` interface for hook mapping, hook configuration, CLI detection, and process boundaries. The hook runner, installer, and process discovery use the adapter registry; the daemon receives normalized `AgentEvent` values. To add a provider, implement the interface and register it in `adapter.All()` / `adapter.Get()` through the registry in that package. Provider-specific payload fields can be read from `Payload.Raw`.
+
 ## Build
 
 ```bash
@@ -41,6 +43,11 @@ To run `agentmate` directly from a terminal, add `~/.agentmate/bin` to your shel
 ```
 
 The daemon listens on `127.0.0.1:8765` by default.
+Use `-log-level` to set the daemon log threshold: `debug`, `info` (default), `warn`, or `error`. For example, `./agentmate daemon -log-level debug` includes HTTP request logs.
+
+If the daemon listens on a different port, set `AGENTMATE_ENDPOINT` in the environment that starts Codex or Claude Code. The hook process inherits that environment. For example, with `agentmate daemon -listen 0.0.0.0:8000`, start the agent with `AGENTMATE_ENDPOINT=http://127.0.0.1:8000/v1/events codex`. Setting the variable only for the daemon does not change the hook destination.
+
+Open `http://127.0.0.1:8765/` in a browser to view all detected sessions as live panels. The page shares the daemon's HTTP port with `/v1/status` and refreshes every two seconds; ended sessions remain visible until the daemon restarts.
 
 Codex may require reviewing and trusting the new hook with `/hooks`.
 
