@@ -9,11 +9,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"time"
 
 	"agentmate/internal/adapter"
+	"agentmate/internal/ipc"
 	"agentmate/internal/model"
 	"agentmate/internal/process"
 )
@@ -66,12 +70,16 @@ func Run(provider, endpoint string, input io.Reader, output io.Writer, errOut io
 	// context 用来给这一次 HTTP 调用设置截止时间。cancel 必须调用，否则计时器会泄漏。
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+	client, requestURL, err := clientForEndpoint(endpoint)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := (&http.Client{Timeout: time.Second}).Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		fmt.Fprintf(errOut, "agentmate hook: daemon unavailable: %v\n", err)
 		return nil
@@ -85,10 +93,31 @@ func Run(provider, endpoint string, input io.Reader, output io.Writer, errOut io
 	return nil
 }
 
-// EndpointFromEnv 读取上报地址。环境变量为空时用本机默认端口。
+func clientForEndpoint(endpoint string) (*http.Client, string, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid endpoint: %w", err)
+	}
+	if u.Scheme != "unix" {
+		return &http.Client{Timeout: time.Second}, endpoint, nil
+	}
+	if u.Host != "" || !filepath.IsAbs(u.Path) || u.RawQuery != "" || u.Fragment != "" {
+		return nil, "", fmt.Errorf("invalid Unix socket endpoint %q", endpoint)
+	}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", u.Path)
+	}}
+	return &http.Client{Timeout: time.Second, Transport: transport}, "http://agentmate/v1/events", nil
+}
+
+// EndpointFromEnv uses an explicit endpoint or the local Unix socket.
 func EndpointFromEnv() string {
 	if v := os.Getenv("AGENTMATE_ENDPOINT"); v != "" {
 		return v
 	}
-	return "http://127.0.0.1:8765/v1/events"
+	path, err := ipc.DefaultSocketPath()
+	if err != nil {
+		return "http://127.0.0.1:8765/v1/events"
+	}
+	return (&url.URL{Scheme: "unix", Path: path}).String()
 }

@@ -42,12 +42,12 @@ To run `agentmate` directly from a terminal, add `~/.agentmate/bin` to your shel
 ./agentmate daemon
 ```
 
-The daemon listens on `127.0.0.1:8765` by default.
+The daemon serves browser and API requests on `127.0.0.1:8765` by default. Hooks use the private Unix socket at `~/.agentmate/run/agentmate.sock`, so changing `-listen` does not change where hooks send events.
 Use `-log-level` to set the daemon log threshold: `debug`, `info` (default), `warn`, or `error`. For example, `./agentmate daemon -log-level debug` includes HTTP request logs.
 
-If the daemon listens on a different port, set `AGENTMATE_ENDPOINT` in the environment that starts Codex or Claude Code. The hook process inherits that environment. For example, with `agentmate daemon -listen 0.0.0.0:8000`, start the agent with `AGENTMATE_ENDPOINT=http://127.0.0.1:8000/v1/events codex`. Setting the variable only for the daemon does not change the hook destination.
+For example, `agentmate daemon -listen 0.0.0.0:8000` serves the browser and API on port 8000 while Codex and Claude Code hooks continue to use the socket. To send hooks to an HTTP endpoint instead, set `AGENTMATE_ENDPOINT=http://127.0.0.1:8000/v1/events` in the environment that starts the agent, or pass `hook -endpoint` explicitly. Restart the daemon and reinstall the updated binary so configured hooks use the new socket default.
 
-Open `http://127.0.0.1:8765/` in a browser to view all detected sessions as live panels. The page shares the daemon's HTTP port with `/v1/status` and refreshes every two seconds; ended sessions remain visible until the daemon restarts.
+Open `http://127.0.0.1:8765/` in a browser to view all detected sessions as live panels (use port 8000 if you changed `-listen` as above). The page shares the daemon's HTTP port with `/v1/status` and refreshes every two seconds; ended sessions remain visible until the daemon restarts.
 
 Codex may require reviewing and trusting the new hook with `/hooks`.
 
@@ -69,6 +69,6 @@ printf '%s' '{"session_id":"demo-1","cwd":"/tmp/demo","hook_event_name":"Session
   | ./agentmate hook --provider codex
 ```
 
-Session state is in memory only. A new session starts as `initializing`; `SessionStart` moves it to `ready`, prompt and tool activity to `working`, and `Stop` or `Interrupt` back to `ready`. `PermissionRequest` is `permission_required`, and `SessionEnd` is `ended`. An explicit `waiting_for_input` event remains available for clients that can identify a real input request.
+Session state is in memory only. A new session starts as `initializing`; `SessionStart` moves it to `ready`, prompt and tool activity to `working`, and `Stop`, `Interrupt`, or a reported task failure back to `ready`. `PermissionRequest` is `permission_required`, and `SessionEnd` is `ended`. An explicit `waiting_for_input` event remains available for clients that can identify a real input request. The separate optional `last_task` object preserves the most recent task result across later work and session end: `status` (`completed`, `cancelled`, or `failed`), optional `turn_id`, `finished_at`, and optional `message`. Codex `Stop` reports completion and `Interrupt` reports cancellation; Claude Code `StopFailure` reports failure. Codex connection failures that produce no failure hook cannot be classified from hooks alone, so AgentMate does not infer a result from silence. A Codex `Stop` hook may also be followed by continuation from another Stop hook.
 
 While `working`, a session with no new event for five minutes becomes `stale` (status not recently updated); use `-session-timeout` to change this threshold. Idle `ready` and user-action states do not become stale merely because time passes. AgentMate associates Codex and Claude Code sessions with a CLI PID at `SessionStart` and checks associated processes every five seconds. If a process exits without a `SessionEnd` hook, its session becomes `ended` on the next check. On Linux, when a hook runs through a shared server or outside the CLI process tree, AgentMate searches CLI processes whose `PWD` matches the session working directory; it only associates a PID when that directory identifies one CLI process tree unambiguously. Multiple matching CLI trees, unsupported platforms, or inaccessible process information leave the PID unavailable, and those sessions rely on lifecycle hooks and the existing working-session timeout. Re-run `configure-hooks` after upgrading; existing AgentMate hook entries are updated without removing other hooks.

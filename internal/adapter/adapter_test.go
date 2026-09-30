@@ -1,6 +1,10 @@
 package adapter
 
-import "testing"
+import (
+	"testing"
+
+	"agentmate/internal/model"
+)
 
 func TestRegisteredAdaptersKeepProviderDifferences(t *testing.T) {
 	for _, tc := range []struct {
@@ -29,5 +33,22 @@ func TestRegisteredAdaptersKeepProviderDifferences(t *testing.T) {
 	}
 	if _, ok := Get("unknown"); ok {
 		t.Fatal("unknown provider registered")
+	}
+}
+
+func TestTaskResultHooks(t *testing.T) {
+	for _, tc := range []struct {
+		provider, hook, want string
+	}{
+		{"codex", "Stop", model.EventCompleted},
+		{"codex", "Interrupt", model.EventCancelled},
+		{"claude", "Stop", model.EventCompleted},
+		{"claude", "StopFailure", model.EventFailed},
+	} {
+		a, _ := Get(tc.provider)
+		event, ok := a.MapEvent(Payload{SessionID: "s", HookEventName: tc.hook, TurnID: "turn-1"})
+		if !ok || event.Event != tc.want || event.TurnID != "turn-1" {
+			t.Errorf("%s %s: %+v, ok=%v", tc.provider, tc.hook, event, ok)
+		}
 	}
 }

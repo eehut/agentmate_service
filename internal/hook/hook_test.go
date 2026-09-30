@@ -2,7 +2,12 @@ package hook
 
 import (
 	"agentmate/internal/adapter"
+	"agentmate/internal/ipc"
+	"encoding/json"
 	"io"
+	"net/http"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -15,7 +20,7 @@ func TestMapEvent(t *testing.T) {
 }
 
 func TestCodexLifecycleMapping(t *testing.T) {
-	for hook, want := range map[string]string{"SessionStart": "started", "Stop": "completed", "Interrupt": "completed", "SessionEnd": "ended", "PermissionRequest": "permission_required"} {
+	for hook, want := range map[string]string{"SessionStart": "started", "Stop": "completed", "Interrupt": "cancelled", "SessionEnd": "ended", "PermissionRequest": "permission_required"} {
 		event, ok := adapter.CodexAdapter{}.MapEvent(Payload{SessionID: "s1", HookEventName: hook, TurnID: "t1"})
 		if !ok || event.Event != want || event.TurnID != "t1" {
 			t.Fatalf("hook %s: event=%+v ok=%v", hook, event, ok)
@@ -26,5 +31,58 @@ func TestCodexLifecycleMapping(t *testing.T) {
 func TestRunIgnoresUnknownHook(t *testing.T) {
 	if err := Run("claude", "http://127.0.0.1:1", strings.NewReader(`{"session_id":"s1","hook_event_name":"MessageDisplay"}`), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunSendsCodexEventOverUnixSocket(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "run", "agentmate.sock")
+	listener, err := ipc.Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	received := make(chan map[string]any, 1)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/events" || r.Method != http.MethodPost {
+			http.Error(w, "unexpected request", http.StatusBadRequest)
+			return
+		}
+		var event map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		received <- event
+		w.WriteHeader(http.StatusAccepted)
+	})}
+	go server.Serve(listener)
+	defer server.Close()
+	endpoint := (&url.URL{Scheme: "unix", Path: path}).String()
+	var errors strings.Builder
+	err = Run("codex", endpoint, strings.NewReader(`{"session_id":"s1","cwd":"/tmp/project","hook_event_name":"SessionStart"}`), io.Discard, &errors)
+	if err != nil || errors.Len() != 0 {
+		t.Fatalf("hook delivery failed: %v, stderr=%q", err, errors.String())
+	}
+	select {
+	case event := <-received:
+		if event["provider"] != "codex" || event["session_id"] != "s1" || event["event"] != "started" {
+			t.Fatalf("unexpected event: %#v", event)
+		}
+	default:
+		t.Fatal("daemon did not receive the event")
+	}
+}
+
+func TestEndpointFromEnvUsesSocketUnlessOverridden(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AGENTMATE_ENDPOINT", "")
+	want := (&url.URL{Scheme: "unix", Path: filepath.Join(home, ".agentmate", "run", "agentmate.sock")}).String()
+	if got := EndpointFromEnv(); got != want {
+		t.Fatalf("default endpoint = %q, want %q", got, want)
+	}
+	t.Setenv("AGENTMATE_ENDPOINT", "http://127.0.0.1:8000/v1/events")
+	if got := EndpointFromEnv(); got != "http://127.0.0.1:8000/v1/events" {
+		t.Fatalf("explicit endpoint was ignored: %q", got)
 	}
 }

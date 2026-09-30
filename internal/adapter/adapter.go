@@ -15,6 +15,7 @@ type Payload struct {
 	Raw              map[string]any `json:"-"`
 	SessionID        string         `json:"session_id"`
 	CWD              string         `json:"cwd"`
+	Model            string         `json:"model"`
 	HookEventName    string         `json:"hook_event_name"`
 	TranscriptPath   string         `json:"transcript_path"`
 	Message          string         `json:"message"`
@@ -66,7 +67,7 @@ func (CodexAdapter) LegacyTOMLPath(home string) string {
 func (CodexAdapter) MapEvent(p Payload) (model.AgentEvent, bool) {
 	if p.HookEventName == "Interrupt" {
 		e := baseEvent("codex", p)
-		e.Event = model.EventCompleted
+		e.Event = model.EventCancelled
 		return e, true
 	}
 	return mapCommonEvent("codex", p)
@@ -153,7 +154,7 @@ func codexCommand(command string) []string {
 }
 
 func baseEvent(name string, p Payload) model.AgentEvent {
-	return model.AgentEvent{Provider: name, SessionID: p.SessionID, CWD: p.CWD, SourceHook: p.HookEventName, Message: p.Message, TurnID: p.TurnID}
+	return model.AgentEvent{Provider: name, SessionID: p.SessionID, CWD: p.CWD, Model: p.Model, SourceHook: p.HookEventName, Message: p.Message, TurnID: p.TurnID}
 }
 
 func mapCommonEvent(name string, p Payload) (model.AgentEvent, bool) {

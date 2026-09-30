@@ -59,16 +59,19 @@
     .card::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 5px; background: var(--state-color); }
     .card[data-state="working"] { --state-color: var(--teal); }
     .card[data-state="permission_required"], .card[data-state="waiting_for_input"] { --state-color: var(--amber); }
-    .card[data-state="failed"], .card[data-state="cancelled"] { --state-color: var(--red); }
     .card[data-state="ready"], .card[data-state="initializing"] { --state-color: var(--blue); }
+    .card[data-result="failed"], .card[data-result="cancelled"] { --state-color: var(--red); }
+    .card[data-result="completed"] { --state-color: var(--teal); }
     .card-top { display: flex; justify-content: space-between; align-items: start; gap: 12px; }
     .provider { font-size: 11px; letter-spacing: .1em; text-transform: uppercase; font-weight: 800; }
-    .status { flex: none; max-width: 60%; padding: 5px 8px; color: var(--state-color); background: color-mix(in srgb, var(--state-color) 10%, white); border: 1px solid color-mix(in srgb, var(--state-color) 30%, white); font-size: 11px; font-weight: 800; }
+    .status { flex: none; max-width: 60%; padding: 5px 8px; color: var(--state-color); background: color-mix(in srgb, var(--state-color) 10%, white); border: 1px solid color-mix(in srgb, var(--state-color) 30%, white); font-size: 12px; font-weight: 800; white-space: nowrap; writing-mode: horizontal-tb; }
+    .status-stack { display: grid; justify-items: end; gap: 5px; }
+    .activity { color: var(--muted); font-size: 12px; }
     .project { margin: 21px 0 4px; font-size: clamp(21px, 2.5vw, 28px); line-height: 1.15; letter-spacing: -.04em; overflow-wrap: anywhere; }
-    .session-id { margin: 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+    .session-id { margin: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
     .details { margin: 22px 0 0; border-top: 1px solid var(--line); }
-    .detail { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; padding: 8px 0; border-bottom: 1px solid #e3ebec; font-size: 12px; }
-    .label { color: var(--muted); font-size: 10px; letter-spacing: .04em; }
+    .detail { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 8px; padding: 8px 0; border-bottom: 1px solid #e3ebec; font-size: 14px; }
+    .label { color: var(--muted); font-size: 12px; letter-spacing: .04em; }
     .value { overflow-wrap: anywhere; }
     .message { color: var(--ink); }
     .empty { text-align: center; padding: 88px 20px; background: #f9fcfcbf; border: 1px dashed #9db5b9; }
@@ -124,10 +127,19 @@
       const labels = {
         working: "工作中", permission_required: "等待授权", waiting_for_input: "等待输入",
         ready: "就绪", initializing: "初始化中", stale: "状态过期",
-        failed: "失败", cancelled: "已取消", ended: "已结束", offline: "离线"
+        ended: "已结束", offline: "离线"
       };
-      const order = ["permission_required", "waiting_for_input", "failed", "working", "ready", "initializing", "stale", "offline", "cancelled", "ended"];
+      const resultLabels = { completed: "已完成", cancelled: "已取消", failed: "失败" };
+      const order = ["permission_required", "waiting_for_input", "working", "ready", "initializing", "stale", "offline", "ended"];
       const rank = state => { const i = order.indexOf(state); return i < 0 ? order.length : i; };
+      const sessionRank = session => {
+        if (["permission_required", "waiting_for_input"].includes(session.state)) return 0;
+        if (session.last_task?.status === "failed") return 1;
+        if (session.state === "working") return 2;
+        if (session.last_task?.status === "cancelled") return 3;
+        if (session.last_task?.status === "completed") return 4;
+        return 5 + rank(session.state);
+      };
       const byId = id => document.getElementById(id);
       const dateText = value => {
         if (!value) return "—";
@@ -153,12 +165,23 @@
       function card(session) {
         const el = text("article", "card", "");
         el.dataset.state = Object.hasOwn(labels, session.state) ? session.state : "unknown";
+        const lastTask = session.last_task;
+        const sameTurn = !lastTask?.turn_id || !session.last_turn_id || lastTask.turn_id === session.last_turn_id;
+        const showResult = lastTask && sameTurn && ["ready", "ended"].includes(session.state) && Object.hasOwn(resultLabels, lastTask.status);
+        if (showResult) el.dataset.result = lastTask.status;
         const top = text("div", "card-top", "");
-        top.append(text("span", "provider", session.provider || "未知来源"), text("span", "status", labels[session.state] || session.state || "未知状态"));
+        const status = text("div", "status-stack", "");
+        status.append(text("span", "status", showResult ? resultLabels[lastTask.status] : labels[session.state] || session.state || "未知状态"));
+        if (showResult) status.append(text("span", "activity", `会话${labels[session.state] || session.state}`));
+        top.append(text("span", "provider", session.provider || "未知来源"), status);
         el.append(top, text("h3", "project", projectName(session)), text("p", "session-id", session.session_id || "—"));
         const details = text("div", "details", "");
         addDetail(details, "目录", session.cwd);
         addDetail(details, "最近更新", dateText(session.last_event_at));
+        if (lastTask && Object.hasOwn(resultLabels, lastTask.status)) {
+          addDetail(details, "上次任务", `${resultLabels[lastTask.status]} · ${dateText(lastTask.finished_at)}`);
+          if (lastTask.message) addDetail(details, "结果详情", lastTask.message, "message");
+        }
         addDetail(details, "事件", session.last_source_hook || session.last_event);
         if (session.last_message) addDetail(details, "消息", session.last_message, "message");
         el.append(details);
@@ -166,7 +189,7 @@
       }
       function render(data) {
         const sessions = Array.isArray(data.sessions) ? [...data.sessions] : [];
-        sessions.sort((a, b) => rank(a.state) - rank(b.state) ||
+        sessions.sort((a, b) => sessionRank(a) - sessionRank(b) ||
           Date.parse(b.last_event_at || 0) - Date.parse(a.last_event_at || 0) ||
           `${a.provider}:${a.session_id}`.localeCompare(`${b.provider}:${b.session_id}`));
         byId("total").textContent = String(data.total ?? sessions.length);

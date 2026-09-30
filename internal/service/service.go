@@ -21,13 +21,13 @@ type Manager struct {
 	sessions    map[string]model.Session
 	timeout     time.Duration
 	logger      *slog.Logger
-	closedTurns map[string]map[string]struct{}
+	closedTurns map[string]map[string]string
 	isAlive     func(process.Identity) (bool, error)
 }
 
 // NewManager 返回指针。sessions 必须用 make 初始化，对 nil map 写入会 panic。
 func NewManager(timeout time.Duration, logger *slog.Logger) *Manager {
-	return &Manager{sessions: make(map[string]model.Session), closedTurns: make(map[string]map[string]struct{}), timeout: timeout, logger: logger, isAlive: process.Alive}
+	return &Manager{sessions: make(map[string]model.Session), closedTurns: make(map[string]map[string]string), timeout: timeout, logger: logger, isAlive: process.Alive}
 }
 
 // Apply 把一条事件合并进会话表，并返回更新后的会话。
@@ -55,9 +55,17 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	if s.State == model.StateEnded && event.Event != model.EventStarted {
 		return s, nil
 	}
-	if event.TurnID != "" && event.Event == model.EventWorking {
-		if _, closed := m.closedTurns[key][event.TurnID]; closed {
-			return s, nil
+	if isTaskResult(event.Event) && event.TurnID != "" && s.LastTurnID != "" && s.LastTurnID != event.TurnID {
+		return s, nil
+	}
+	if event.TurnID != "" {
+		if previous, closed := m.closedTurns[key][event.TurnID]; closed {
+			// A late tool event cannot reopen a finished turn. An Interrupt or
+			// failure may still correct a Stop for the same, most recent turn.
+			if !isTaskResult(event.Event) || previous != model.EventCompleted ||
+				event.Event == model.EventCompleted || s.LastTurnID != event.TurnID {
+				return s, nil
+			}
 		}
 	}
 	oldState := s.State
@@ -67,21 +75,27 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	}
 	if event.TurnID != "" {
 		s.LastTurnID = event.TurnID
-		if event.Event == model.EventCompleted {
+		if isTaskResult(event.Event) {
 			if m.closedTurns[key] == nil {
-				m.closedTurns[key] = make(map[string]struct{})
+				m.closedTurns[key] = make(map[string]string)
 			}
-			m.closedTurns[key][event.TurnID] = struct{}{}
+			m.closedTurns[key][event.TurnID] = event.Event
 			if len(m.closedTurns[key]) > 32 {
-				m.closedTurns[key] = map[string]struct{}{event.TurnID: {}}
+				m.closedTurns[key] = map[string]string{event.TurnID: event.Event}
 			}
 		}
+	}
+	if isTaskResult(event.Event) {
+		s.LastTask = &model.TaskResult{Status: event.Event, TurnID: event.TurnID, FinishedAt: now, Message: event.Message}
 	}
 	if event.CWD != "" {
 		s.CWD = event.CWD
 	}
 	if event.Project != "" {
 		s.Project = event.Project
+	}
+	if event.Model != "" {
+		s.Model = event.Model
 	}
 	if event.Message != "" {
 		s.LastMessage = event.Message
@@ -100,7 +114,14 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 		m.logger.Info(fmt.Sprintf("%s process PID detected", sessionLogLabel(s)))
 	}
 	if oldState != s.State {
-		m.logger.Info(fmt.Sprintf("%s changed from %s to %s", sessionLogLabel(s), oldState, s.State))
+		message := fmt.Sprintf("%s changed from %s to %s", sessionLogLabel(s), oldState, s.State)
+		if s.LastTask != nil {
+			message += fmt.Sprintf(" last_task=%s", s.LastTask.Status)
+			if s.LastTask.Message != "" {
+				message += fmt.Sprintf(" task_message=%q", s.LastTask.Message)
+			}
+		}
+		m.logger.Info(message)
 	}
 	// map 里存的是结构体值，不是指针。改完局部变量 s 后必须写回，否则修改会丢失。
 	m.sessions[key] = s
@@ -123,7 +144,7 @@ func (m *Manager) Snapshot() model.Status {
 	})
 	overall := "idle"
 	// 展示时优先呈现需要处理或有异常的会话。
-	for _, state := range []string{model.StateFailed, model.StatePermissionRequired, model.StateWaitingForInput, model.StateWorking, model.StateStale, model.StateReady, model.StateInitializing, model.StateOffline} {
+	for _, state := range []string{model.StatePermissionRequired, model.StateWaitingForInput, model.StateWorking, model.StateStale, model.StateReady, model.StateInitializing, model.StateOffline} {
 		if counts[state] > 0 {
 			overall = state
 			break
@@ -138,7 +159,7 @@ func (m *Manager) Expire(now time.Time) int {
 	defer m.mu.Unlock()
 	changed := 0
 	for key, s := range m.sessions {
-		if s.State == model.StateEnded || s.State == model.StateCancelled {
+		if s.State == model.StateEnded {
 			continue
 		}
 		if s.ProcessPID > 1 {
@@ -182,6 +203,11 @@ func sessionLogLabel(s model.Session) string {
 	} else {
 		label += ", cwd=unavailable"
 	}
+	if s.Model != "" {
+		label += fmt.Sprintf(", model=%q", s.Model)
+	} else {
+		label += ", model=unavailable"
+	}
 	return label + ")"
 }
 
@@ -209,10 +235,14 @@ func validEvent(event string) bool {
 	return false
 }
 
+func isTaskResult(event string) bool {
+	return event == model.EventCompleted || event == model.EventCancelled || event == model.EventFailed
+}
+
 // stateForEvent 把事件收成会话状态。心跳在 Apply 里被单独处理，不会走到这里改变状态。
 func stateForEvent(event string) string {
 	switch event {
-	case model.EventStarted, model.EventCompleted:
+	case model.EventStarted, model.EventCompleted, model.EventFailed, model.EventCancelled:
 		return model.StateReady
 	case model.EventWorking, model.EventHeartbeat:
 		return model.StateWorking
@@ -222,10 +252,6 @@ func stateForEvent(event string) string {
 		return model.StatePermissionRequired
 	case model.EventEnded:
 		return model.StateEnded
-	case model.EventFailed:
-		return model.StateFailed
-	case model.EventCancelled:
-		return model.StateCancelled
 	default:
 		return model.StateOffline
 	}

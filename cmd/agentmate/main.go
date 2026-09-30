@@ -12,11 +12,15 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	// 模块路径来自 go.mod 的 module agentmate。
@@ -24,6 +28,7 @@ import (
 	"agentmate/internal/hook"
 	"agentmate/internal/httpapi"
 	"agentmate/internal/install"
+	"agentmate/internal/ipc"
 	"agentmate/internal/plainlog"
 	"agentmate/internal/service"
 )
@@ -79,7 +84,7 @@ Daemon options:
 
 Hook options:
   -provider string  Provider name: codex or claude (required)
-  -endpoint string  Event endpoint (default from AGENTMATE_ENDPOINT or 127.0.0.1:8765)
+  -endpoint string  Event endpoint (default Unix socket; AGENTMATE_ENDPOINT overrides)
 
 Configure-hooks options:
   --replace-hooks   Replace existing hooks instead of merging them
@@ -103,21 +108,51 @@ func runDaemon(args []string) {
 		os.Exit(2)
 	}
 	logger := slog.New(plainlog.New(os.Stdout, logLevel))
+	if err := serveDaemon(*listen, *timeout, logger); err != nil {
+		logger.Error(fmt.Sprintf("AgentMate daemon stopped: %v", err))
+		os.Exit(1)
+	}
+}
+
+func serveDaemon(address string, timeout time.Duration, logger *slog.Logger) error {
+	tcpListener, err := net.Listen("tcp", address)
+	if err != nil {
+		return err
+	}
+	defer tcpListener.Close()
+	socketPath, err := ipc.DefaultSocketPath()
+	if err != nil {
+		return err
+	}
+	unixListener, err := ipc.Listen(socketPath)
+	if err != nil {
+		return err
+	}
+	defer unixListener.Close()
 	// NewManager 返回 *Manager。方法定义在指针接收者上，
 	// 这样 HTTP 处理和后台扫描共享同一份会话表，而不是各自拿到一份拷贝。
-	manager := service.NewManager(*timeout, logger)
+	manager := service.NewManager(timeout, logger)
 	// chan struct{} 是只用来发信号的 channel：struct{} 不占内存，也不携带数据。
 	// 无缓冲 channel 必须有接收方才会发送成功；这里不用发送，而是靠 close 广播退出。
 	stop := make(chan struct{})
 	defer close(stop) // defer 把调用推迟到当前函数返回时执行，用来通知后台 goroutine 退出。
 	// go 启动一个 goroutine（由运行时调度的轻量线程）。RunExpiry 会一直循环，直到 stop 被关闭。
 	go manager.RunExpiry(stop, 5*time.Second)
-	logger.Info(fmt.Sprintf("AgentMate daemon starting on %s (session timeout %s)", *listen, timeout.String()))
-	// ListenAndServe 阻塞服务请求。第二个参数是 http.Handler，也就是路由。
-	// 它只在监听失败时返回，例如端口被占用。
-	if err := http.ListenAndServe(*listen, httpapi.New(manager, logger)); err != nil {
-		logger.Error(fmt.Sprintf("AgentMate daemon stopped: %v", err))
-		os.Exit(1)
+	server := &http.Server{Handler: httpapi.New(manager, logger)}
+	serveErrors := make(chan error, 2)
+	go func() { serveErrors <- server.Serve(tcpListener) }()
+	go func() { serveErrors <- server.Serve(unixListener) }()
+	logger.Info(fmt.Sprintf("AgentMate daemon starting on %s and %s (session timeout %s)", address, socketPath, timeout))
+	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	select {
+	case err := <-serveErrors:
+		_ = server.Close()
+		return err
+	case <-signalContext.Done():
+		shutdownContext, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		return server.Shutdown(shutdownContext)
 	}
 }
 

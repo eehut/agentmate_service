@@ -4,6 +4,7 @@ package httpapi
 import (
 	_ "embed"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -74,6 +75,14 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if s.logger.Enabled(r.Context(), slog.LevelDebug) {
+		payload, marshalErr := json.Marshal(event.Payload)
+		if marshalErr != nil {
+			payload = []byte("<unavailable>")
+		}
+		s.logger.Debug(fmt.Sprintf("Hook received provider=%s hook=%s session_id=%q event=%s payload=%s",
+			event.Provider, event.SourceHook, event.SessionID, event.Event, payload))
 	}
 	writeJSON(w, http.StatusAccepted, updated)
 }

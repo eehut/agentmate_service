@@ -72,7 +72,7 @@ func configureCodexTOML(path string, replaceHooks bool, output io.Writer) error 
 		fmt.Fprintf(output, "Codex 配置检查通过：未发现内联 hooks（%s）。\n", path)
 		return nil
 	}
-	hasInlineHooks := false
+	hasInlineHooks := len(hooks) == 0
 	for name := range hooks {
 		if name != "state" {
 			hasInlineHooks = true

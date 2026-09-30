@@ -19,13 +19,11 @@ const (
 	EventEnded              = "ended"
 )
 
-// 会话状态是事件被应用之后的结果。Stop 和 Interrupt 都回到 ready。
+// 会话状态描述当前活动；一轮任务的结果由 Session.LastTask 单独记录。
 const (
 	StateWorking            = "working"
 	StateWaitingForInput    = "waiting_for_input"
 	StatePermissionRequired = "permission_required"
-	StateFailed             = "failed"
-	StateCancelled          = "cancelled"
 	StateOffline            = "offline"
 	StateInitializing       = "initializing"
 	StateReady              = "ready"
@@ -43,6 +41,7 @@ type AgentEvent struct {
 	Timestamp    time.Time      `json:"timestamp,omitempty"`
 	CWD          string         `json:"cwd,omitempty"`
 	Project      string         `json:"project,omitempty"`
+	Model        string         `json:"model,omitempty"`
 	Message      string         `json:"message,omitempty"`
 	SourceHook   string         `json:"source_hook,omitempty"`
 	Payload      map[string]any `json:"payload,omitempty"` // any 是 interface{} 的别名，这里表示任意 JSON 值。
@@ -51,21 +50,31 @@ type AgentEvent struct {
 	ProcessStart string         `json:"process_start,omitempty"`
 }
 
+// TaskResult 是最近一轮已结束任务的结果，与会话当前状态相互独立。
+type TaskResult struct {
+	Status     string    `json:"status"`
+	TurnID     string    `json:"turn_id,omitempty"`
+	FinishedAt time.Time `json:"finished_at"`
+	Message    string    `json:"message,omitempty"`
+}
+
 // Session 是某个 provider 下一次会话的当前快照。
 type Session struct {
-	Provider       string    `json:"provider"`
-	SessionID      string    `json:"session_id"`
-	CWD            string    `json:"cwd,omitempty"`
-	Project        string    `json:"project,omitempty"`
-	State          string    `json:"state"`
-	FirstSeenAt    time.Time `json:"first_seen_at"`
-	LastEventAt    time.Time `json:"last_event_at"`
-	LastEvent      string    `json:"last_event"`
-	LastSourceHook string    `json:"last_source_hook,omitempty"`
-	LastMessage    string    `json:"last_message,omitempty"`
-	LastTurnID     string    `json:"last_turn_id,omitempty"`
-	ProcessPID     int       `json:"process_pid,omitempty"`
-	ProcessStart   string    `json:"process_start,omitempty"`
+	Provider       string      `json:"provider"`
+	SessionID      string      `json:"session_id"`
+	CWD            string      `json:"cwd,omitempty"`
+	Project        string      `json:"project,omitempty"`
+	Model          string      `json:"model,omitempty"`
+	State          string      `json:"state"`
+	FirstSeenAt    time.Time   `json:"first_seen_at"`
+	LastEventAt    time.Time   `json:"last_event_at"`
+	LastEvent      string      `json:"last_event"`
+	LastSourceHook string      `json:"last_source_hook,omitempty"`
+	LastMessage    string      `json:"last_message,omitempty"`
+	LastTurnID     string      `json:"last_turn_id,omitempty"`
+	LastTask       *TaskResult `json:"last_task,omitempty"`
+	ProcessPID     int         `json:"process_pid,omitempty"`
+	ProcessStart   string      `json:"process_start,omitempty"`
 }
 
 // Status 是全部会话的汇总，供 /v1/status 返回。

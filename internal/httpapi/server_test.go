@@ -60,3 +60,20 @@ func TestDashboardRouteDoesNotCatchUnknownPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskResultIsReturnedBySessionAPIs(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	manager := service.NewManager(time.Minute, logger)
+	finishedAt := time.Date(2026, 9, 30, 2, 14, 12, 0, time.UTC)
+	if _, err := manager.Apply(model.AgentEvent{Provider: "codex", SessionID: "session-1", Event: model.EventCancelled, TurnID: "turn-1", Timestamp: finishedAt}); err != nil {
+		t.Fatal(err)
+	}
+	handler := New(manager, logger)
+	for _, path := range []string{"/v1/status", "/v1/sessions"} {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"last_task":{"status":"cancelled","turn_id":"turn-1","finished_at":"2026-09-30T02:14:12Z"}`) {
+			t.Errorf("%s did not expose task result: %d %s", path, response.Code, response.Body.String())
+		}
+	}
+}
