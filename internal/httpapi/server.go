@@ -14,6 +14,7 @@ import (
 	"agentmate/internal/codexusage"
 	"agentmate/internal/model"
 	"agentmate/internal/service"
+	"agentmate/internal/version"
 )
 
 //go:embed index.html
@@ -106,7 +107,7 @@ func (s *Server) index(w http.ResponseWriter, r *http.Request) {
 // health 的接收者是 (s *Server)。指针接收者表示方法能访问并修改这份 Server，
 // 调用时 Go 会自动把 s.health 转成符合 HandleFunc 的函数签名。
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "version": version.Version})
 }
 
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {

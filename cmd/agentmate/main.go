@@ -32,6 +32,7 @@ import (
 	"agentmate/internal/ipc"
 	"agentmate/internal/plainlog"
 	"agentmate/internal/service"
+	"agentmate/internal/version"
 )
 
 func main() {
@@ -39,6 +40,9 @@ func main() {
 		switch os.Args[1] {
 		case "-h", "--help", "help":
 			printUsage(os.Stdout)
+			return
+		case "version", "-version", "--version":
+			fmt.Println(version.Version)
 			return
 		}
 	}
@@ -75,6 +79,7 @@ Usage:
   %s hook --provider codex|claude [options]
   %s statusline [--original command]
   %s configure-hooks [--replace-hooks]
+  %s version
   %s --help
 
 Commands:
@@ -82,6 +87,7 @@ Commands:
   hook             Process a provider hook event from stdin
   statusline       Forward Claude Code context usage from stdin
   configure-hooks  Install hooks for detected providers
+  version          Print the service version
 
 Daemon options:
   -listen string             Listen address (default 127.0.0.1:8765)
@@ -94,7 +100,7 @@ Hook options:
 
 Configure-hooks options:
   --replace-hooks   Replace existing hooks instead of merging them
-`, name, name, name, name, name)
+`, name, name, name, name, name, name)
 }
 
 func runDaemon(args []string) {
@@ -151,7 +157,7 @@ func serveDaemon(address string, timeout time.Duration, logger *slog.Logger) err
 	serveErrors := make(chan error, 2)
 	go func() { serveErrors <- server.Serve(tcpListener) }()
 	go func() { serveErrors <- server.Serve(unixListener) }()
-	logger.Info(fmt.Sprintf("AgentMate daemon starting on %s and %s (session timeout %s)", address, socketPath, timeout))
+	logger.Info(fmt.Sprintf("AgentMate daemon starting version=%s listen=%s socket=%s session_timeout=%s", version.Version, address, socketPath, timeout))
 	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 	select {

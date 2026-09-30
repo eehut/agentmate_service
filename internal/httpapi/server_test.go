@@ -13,7 +13,22 @@ import (
 	"agentmate/internal/codexusage"
 	"agentmate/internal/model"
 	"agentmate/internal/service"
+	"agentmate/internal/version"
 )
+
+func TestHealthReportsVersion(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := New(service.NewManager(time.Minute, logger), logger)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	var body map[string]string
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil {
+		t.Fatalf("health response: %d %s", response.Code, response.Body.String())
+	}
+	if body["status"] != "ok" || body["version"] != version.Version {
+		t.Fatalf("health body: %s", response.Body.String())
+	}
+}
 
 func TestDashboardSharesAPIPort(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))

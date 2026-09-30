@@ -1,61 +1,67 @@
 # AgentMate
 
-AgentMate is a local Go daemon that collects Codex and Claude Code lifecycle hooks and aggregates agent session status.
+AgentMate 是一个本地 Go 守护进程，收集 Codex 与 Claude Code 的生命周期 hook，并汇总 agent 会话状态。
 
-Provider behavior lives in `internal/adapter`: `CodexAdapter` and `ClaudeAdapter` implement the same `Adapter` interface for hook mapping, hook configuration, CLI detection, and process boundaries. The hook runner, installer, and process discovery use the adapter registry; the daemon receives normalized `AgentEvent` values. To add a provider, implement the interface and register it in `adapter.All()` / `adapter.Get()` through the registry in that package. Provider-specific payload fields can be read from `Payload.Raw`.
+Provider 行为集中在 `internal/adapter`：`CodexAdapter` 与 `ClaudeAdapter` 实现同一套 `Adapter` 接口，负责 hook 映射、hook 配置、CLI 检测与进程边界。Hook 运行器、安装器与进程发现均通过 adapter 注册表工作；daemon 接收规范化后的 `AgentEvent`。要新增 provider，实现该接口并在该包的 registry 中注册到 `adapter.All()` / `adapter.Get()`。Provider 特有的 payload 字段可从 `Payload.Raw` 读取。
 
-## Build
+## 构建
 
 ```bash
 go build -buildvcs=false -o agentmate ./cmd/agentmate
 ```
 
-To build for macOS, use `GOOS=darwin GOARCH=arm64` for Apple Silicon or `GOOS=darwin GOARCH=amd64` for Intel Macs. The installer also supports Linux binaries.
-
-## Install
+服务版本定义在 `internal/version.Version`，当前为 `0.1.0`。`agentmate version` 会打印版本，daemon 启动时会记录， `GET /healthz` 也会返回。发布构建可在不改源码的情况下覆盖该变量：
 
 ```bash
-./scripts/install.sh ./agentmate
+go build -buildvcs=false -ldflags "-X agentmate/internal/version.Version=0.1.0" -o agentmate ./cmd/agentmate
 ```
 
-If existing hooks should be replaced, use:
+在 macOS 上构建时，Apple Silicon 使用 `GOOS=darwin GOARCH=arm64`，Intel Mac 使用 `GOOS=darwin GOARCH=amd64`。安装脚本也支持 Linux 二进制。
+
+## 安装
 
 ```bash
-./scripts/install.sh --replace-hooks ./agentmate
+./install.sh ./agentmate
 ```
 
-This option replaces the entire `hooks` object in existing Claude Code and Codex JSON settings, and removes inline hooks from `~/.codex/config.toml`. Other settings are preserved. Each existing configuration file is backed up as `*.agentmate-TIMESTAMP.bak` before it is changed. Without this option, JSON hooks are merged; an existing Codex inline hook configuration stops setup and requires manual merging.
+若要替换现有 hook，使用：
 
-After installing the binary, the option can also be used directly:
+```bash
+./install.sh --replace-hooks ./agentmate
+```
+
+该选项会替换 Claude Code 与 Codex JSON 配置中的整个 `hooks` 对象，并移除 `~/.codex/config.toml` 中的 inline hook。其他设置会保留。每个被修改的配置文件在变更前都会备份为 `*.agentmate-TIMESTAMP.bak`。不使用该选项时，JSON hook 会合并；若 Codex 已存在 inline hook 配置，安装会中止并提示手动合并。
+
+安装二进制后，也可以直接运行：
 
 ```bash
 ~/.agentmate/bin/agentmate configure-hooks --replace-hooks
 ```
 
-The installer supports macOS and Linux and copies AgentMate to `~/.agentmate/bin/agentmate`. Run it as your regular user without `sudo`. It prints system and binary checks, detected providers, configuration backups, and hook configuration writes as it proceeds. Hooks are configured for providers found on PATH (`codex` and/or `claude`) and call the installed executable by its absolute path, so they work even when `~/.agentmate/bin` is not on PATH.
+安装脚本支持 macOS 与 Linux，会将 AgentMate 复制到 `~/.agentmate/bin/agentmate`。以普通用户运行，无需 `sudo`。安装过程中会输出系统与二进制检查、检测到的 provider、配置备份与 hook 写入情况。Hook 会为 PATH 中检测到的 provider（`codex` 和/或 `claude`）配置，并通过可执行文件的绝对路径调用，因此即使 `~/.agentmate/bin` 不在 PATH 中也能工作。
 
-To run `agentmate` directly from a terminal, add `~/.agentmate/bin` to your shell PATH. For example, add `export PATH="$HOME/.agentmate/bin:$PATH"` to your shell startup file.
+若要在终端直接运行 `agentmate`，将 `~/.agentmate/bin` 加入 shell PATH。例如在 shell 启动文件中加入 `export PATH="$HOME/.agentmate/bin:$PATH"`。
 
-## Run the daemon
+## 运行 daemon
 
 ```bash
 ./agentmate daemon
 ```
 
-The daemon serves browser and API requests on `127.0.0.1:8765` by default. Hooks use the private Unix socket at `~/.agentmate/run/agentmate.sock`, so changing `-listen` does not change where hooks send events.
-Use `-log-level` to set the daemon log threshold: `debug`, `info` (default), `warn`, or `error`. For example, `./agentmate daemon -log-level debug` includes HTTP request logs.
+Daemon 默认在 `127.0.0.1:8765` 提供浏览器与 API 服务。Hook 使用私有 Unix socket `~/.agentmate/run/agentmate.sock`，因此修改 `-listen` 不会改变 hook 投递地址。
+使用 `-log-level` 设置 daemon 日志级别：`debug`、`info`（默认）、`warn` 或 `error`。例如 `./agentmate daemon -log-level debug` 会包含 HTTP 请求日志。
 
-For example, `agentmate daemon -listen 0.0.0.0:8000` serves the browser and API on port 8000 while Codex and Claude Code hooks continue to use the socket. To send hooks to an HTTP endpoint instead, set `AGENTMATE_ENDPOINT=http://127.0.0.1:8000/v1/events` in the environment that starts the agent, or pass `hook -endpoint` explicitly. Restart the daemon and reinstall the updated binary so configured hooks use the new socket default.
+例如 `agentmate daemon -listen 0.0.0.0:8000` 会在 8000 端口提供浏览器与 API，而 Codex 与 Claude Code hook 仍使用 socket。若要将 hook 发往 HTTP 端点，在启动 agent 的环境中设置 `AGENTMATE_ENDPOINT=http://127.0.0.1:8000/v1/events`，或显式传入 `hook -endpoint`。修改后需重启 daemon 并重新安装更新后的二进制，使已配置的 hook 使用新的 socket 默认值。
 
-Open `http://127.0.0.1:8765/` in a browser to view all detected sessions as live panels (use port 8000 if you changed `-listen` as above). The page shares the daemon's HTTP port with `/v1/status` and refreshes every two seconds; ended sessions remain visible until the daemon restarts.
+在浏览器打开 `http://127.0.0.1:8765/` 可查看所有已检测会话的实时面板（若按上文修改了 `-listen`，则使用对应端口）。页面与 `/v1/status` 共用 daemon 的 HTTP 端口，每两秒刷新；已结束的会话在 daemon 重启前仍可见。
 
-The page also shows Codex account quota windows: used percentage and reset time. AgentMate reads `account/rateLimits/read` through the local shared Codex app-server's Unix socket once per minute and serves the cached result at `/v1/codex-usage`. This requires a running local Codex app-server and a Codex login that provides ChatGPT rate limits. If either is unavailable, the quota section shows an unavailable message; session monitoring continues.
+页面还会显示 Codex 账号配额窗口：已用百分比与重置时间。AgentMate 通过本地共享 Codex app-server 的 Unix socket 每分钟读取一次 `account/rateLimits/read`，并在 `/v1/codex-usage` 提供缓存结果。这需要本地 Codex app-server 正在运行，且 Codex 登录能提供 ChatGPT 速率限制。若任一条件不满足，配额区域会显示不可用；会话监控仍会继续。
 
-Each session panel can also show its context-window occupancy, separately from account quota. For Claude Code, `configure-hooks` installs an AgentMate `statusLine` wrapper that forwards Claude's `context_window.used_percentage` and then runs any existing status-line command with the original JSON input. Claude's percentage is unavailable before the first model response and briefly after compaction. For Codex, AgentMate subscribes to already-loaded threads in the local shared app-server and uses `thread/tokenUsage/updated` with the latest context reading and model window size. Standalone Codex sessions that cannot be subscribed to, and sessions without a reported window size, show “未知” rather than an estimated percentage. The optional `context_usage` object appears in `/v1/status` and `/v1/sessions`; `POST /v1/context-usage` accepts the Claude status-line reading over the existing local event transport.
+每个会话面板还可单独显示上下文窗口占用，与账号配额无关。对 Claude Code，`configure-hooks` 会安装 AgentMate 的 `statusLine` 包装器，转发 Claude 的 `context_window.used_percentage`，然后用原始 JSON 输入执行已有的 status-line 命令。Claude 的百分比在首次模型响应前以及 compaction 后短暂不可用。对 Codex，AgentMate 订阅本地共享 app-server 中已加载的 thread，并通过 `thread/tokenUsage/updated` 获取最新上下文读数与模型窗口大小。无法订阅的独立 Codex 会话，以及未上报窗口大小的会话，会显示「未知」而不是估算百分比。可选的 `context_usage` 对象会出现在 `/v1/status` 与 `/v1/sessions`；`POST /v1/context-usage` 通过现有本地事件传输接收 Claude status-line 读数。
 
-Codex may require reviewing and trusting the new hook with `/hooks`.
+Codex 可能需要通过 `/hooks` 检查并信任新 hook。
 
-## Test an event manually
+## 手动测试事件
 
 ```bash
 curl -X POST http://127.0.0.1:8765/v1/events \
@@ -66,13 +72,13 @@ curl http://127.0.0.1:8765/v1/status
 curl http://127.0.0.1:8765/v1/sessions
 ```
 
-The hook command reads the provider payload from stdin and never writes to stdout, so it does not alter the agent's normal behavior:
+Hook 命令从 stdin 读取 provider payload，且从不写入 stdout，因此不会改变 agent 的正常行为：
 
 ```bash
 printf '%s' '{"session_id":"demo-1","cwd":"/tmp/demo","hook_event_name":"SessionStart"}' \
   | ./agentmate hook --provider codex
 ```
 
-Session state is in memory only. A new session starts as `initializing`; `SessionStart` moves it to `ready`, prompt and tool activity to `working`, and `Stop`, `Interrupt`, or a reported task failure back to `ready`. `PermissionRequest` is `permission_required`, and `SessionEnd` is `ended`. An explicit `waiting_for_input` event remains available for clients that can identify a real input request. The separate optional `last_task` object preserves the most recent task result across later work and session end: `status` (`completed`, `cancelled`, or `failed`), optional `turn_id`, `finished_at`, and optional `message`. Codex `Stop` reports completion and `Interrupt` reports cancellation; Claude Code `StopFailure` reports failure. Codex connection failures that produce no failure hook cannot be classified from hooks alone, so AgentMate does not infer a result from silence. A Codex `Stop` hook may also be followed by continuation from another Stop hook.
+会话状态仅保存在内存中。新会话初始为 `initializing`；`SessionStart` 变为 `ready`，prompt 与工具活动变为 `working`，`Stop`、`Interrupt` 或上报的任务失败回到 `ready`。`PermissionRequest` 对应 `permission_required`，`SessionEnd` 对应 `ended`。显式的 `waiting_for_input` 事件仍可供能识别真实输入请求的客户端使用。独立的可选 `last_task` 对象会在后续工作与 session 结束后保留最近一次任务结果：`status`（`completed`、`cancelled` 或 `failed`）、可选 `turn_id`、`finished_at` 与可选 `message`。Codex 的 `Stop` 表示完成，`Interrupt` 表示取消；Claude Code 的 `StopFailure` 表示失败。未产生失败 hook 的 Codex 连接失败无法仅凭 hook 分类，因此 AgentMate 不会从静默推断结果。Codex 的 `Stop` hook 之后也可能被另一个 Stop hook 继续。
 
-While `working`, a session with no new event for five minutes becomes `stale` (status not recently updated); use `-session-timeout` to change this threshold. Idle `ready` and user-action states do not become stale merely because time passes. AgentMate associates Codex and Claude Code sessions with a CLI PID at `SessionStart`, retries discovery for sessions without a PID every five seconds, and checks associated processes on the same interval. If a process exits without a `SessionEnd` hook, its session becomes `ended` on the next check. On Linux, when a hook runs through a shared server or outside the CLI process tree, AgentMate searches CLI processes whose `PWD` matches the session working directory; it only associates a PID when that directory identifies one CLI process tree unambiguously. Multiple matching CLI trees, unsupported platforms, or inaccessible process information leave the PID unavailable, and those sessions rely on lifecycle hooks and the existing working-session timeout. Re-run `configure-hooks` after upgrading; existing AgentMate hook entries are updated without removing other hooks.
+`working` 状态下，若五分钟内没有新事件，会话会变为 `stale`（状态近期未更新）；可用 `-session-timeout` 修改该阈值。空闲的 `ready` 与用户操作状态不会仅因时间流逝而变为 stale。AgentMate 在 `SessionStart` 时将 Codex 与 Claude Code 会话关联到 CLI PID，对没有 PID 的会话每五秒重试发现，并以相同间隔检查关联进程。若进程退出但没有 `SessionEnd` hook，下一次检查时会话会变为 `ended`。在 Linux 上，当 hook 通过共享 server 运行或不在 CLI 进程树内时，AgentMate 会搜索 `PWD` 与会话工作目录匹配的 CLI 进程；仅当该目录能唯一确定一个 CLI 进程树时才关联 PID。多个匹配的 CLI 树、不支持的平台或无法访问的进程信息会导致 PID 不可用，这些会话依赖生命周期 hook 与现有的 working 会话超时。升级后请重新运行 `configure-hooks`；已有 AgentMate hook 条目会更新，且不会移除其他 hook。
