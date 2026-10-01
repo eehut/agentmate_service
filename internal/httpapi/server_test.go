@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"agentmate/internal/codexusage"
+	"agentmate/internal/device"
 	"agentmate/internal/model"
 	"agentmate/internal/service"
 	"agentmate/internal/version"
@@ -27,6 +28,54 @@ func TestHealthReportsVersion(t *testing.T) {
 	}
 	if body["status"] != "ok" || body["version"] != version.Version {
 		t.Fatalf("health body: %s", response.Body.String())
+	}
+}
+
+func TestDeviceWriteRequiresLoopbackAndSameOrigin(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	manager := service.NewManager(time.Minute, logger)
+	devices, err := device.New(manager, codexusage.New(), logger, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewWithDevices(manager, logger, codexusage.New(), devices)
+	id := strings.Repeat("a", 32)
+	request := func(remote, origin string) int {
+		r := httptest.NewRequest(http.MethodPatch, "http://127.0.0.1:8765/v1/devices/"+id+"/settings", strings.NewReader(`{"rotation":90}`))
+		r.RemoteAddr = remote
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", origin)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Code
+	}
+	if got := request("192.0.2.5:1000", "http://127.0.0.1:8765"); got != 403 {
+		t.Fatalf("remote write status %d", got)
+	}
+	if got := request("127.0.0.1:1000", "http://evil.example"); got != 403 {
+		t.Fatalf("cross-origin write status %d", got)
+	}
+	if got := request("127.0.0.1:1000", "http://127.0.0.1:8765"); got != 503 {
+		t.Fatalf("local offline status %d", got)
+	}
+}
+
+func TestPairingRouteUnavailable(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	manager := service.NewManager(time.Minute, logger)
+	devices, err := device.New(manager, codexusage.New(), logger, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewWithDevices(manager, logger, codexusage.New(), devices)
+	id := strings.Repeat("a", 32)
+	r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/v1/devices/"+id+"/pair", nil)
+	r.RemoteAddr = "127.0.0.1:1000"
+	r.Header.Set("Origin", "http://127.0.0.1:8765")
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("pairing route status %d", w.Code)
 	}
 }
 
@@ -178,8 +227,15 @@ func TestTaskResultIsReturnedBySessionAPIs(t *testing.T) {
 	for _, path := range []string{"/v1/status", "/v1/sessions"} {
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"last_task":{"status":"cancelled","turn_id":"turn-1","finished_at":"2026-09-30T02:14:12Z"}`) {
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"state":"task_canceled"`) ||
+			!strings.Contains(response.Body.String(), `"last_task":{"status":"cancelled","turn_id":"turn-1","finished_at":"2026-09-30T02:14:12Z"}`) {
 			t.Errorf("%s did not expose task result: %d %s", path, response.Code, response.Body.String())
 		}
+	}
+	manager.Expire(time.Now().Add(time.Minute + time.Second))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/v1/status", nil))
+	if !strings.Contains(response.Body.String(), `"state":"ready"`) || !strings.Contains(response.Body.String(), `"last_task":{"status":"cancelled"`) {
+		t.Fatalf("ready state lost last result: %s", response.Body.String())
 	}
 }

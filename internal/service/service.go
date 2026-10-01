@@ -21,14 +21,40 @@ type Manager struct {
 	sessions    map[string]model.Session
 	timeout     time.Duration
 	logger      *slog.Logger
+	clock       func() time.Time
 	closedTurns map[string]map[string]string
 	isAlive     func(process.Identity) (bool, error)
 	discover    func(string, string) (process.Identity, bool)
+	changes     chan Change
+}
+
+// Change announces an accepted session mutation without blocking hook delivery.
+type Change struct {
+	Provider, SessionID, Kind string
+	At                        time.Time
+}
+
+func (m *Manager) SubscribeChanges() <-chan Change {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.changes == nil {
+		m.changes = make(chan Change, 256)
+	}
+	return m.changes
+}
+
+func (m *Manager) notify(c Change) {
+	if m.changes != nil {
+		select {
+		case m.changes <- c:
+		default:
+		}
+	}
 }
 
 // NewManager 返回指针。sessions 必须用 make 初始化，对 nil map 写入会 panic。
 func NewManager(timeout time.Duration, logger *slog.Logger) *Manager {
-	return &Manager{sessions: make(map[string]model.Session), closedTurns: make(map[string]map[string]string), timeout: timeout, logger: logger, isAlive: process.Alive, discover: process.Discover}
+	return &Manager{sessions: make(map[string]model.Session), closedTurns: make(map[string]map[string]string), timeout: timeout, logger: logger, clock: time.Now, isAlive: process.Alive, discover: process.Discover}
 }
 
 // Apply 把一条事件合并进会话表，并返回更新后的会话。
@@ -41,9 +67,10 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 		// %q 会给字符串加上引号并转义，日志里更容易看清空字符串等边界值。
 		return model.Session{}, fmt.Errorf("unknown event %q", event.Event)
 	}
+	receivedAt := m.clock()
 	now := event.Timestamp
 	if now.IsZero() { // time.Time 的零值表示“未设置”，不是 Unix 纪元的某一刻业务时间。
-		now = time.Now()
+		now = receivedAt
 	}
 	key := event.Provider + ":" + event.SessionID
 
@@ -54,6 +81,7 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 		s = model.Session{Provider: event.Provider, SessionID: event.SessionID, FirstSeenAt: now, State: model.StateInitializing}
 	}
 	if s.State == model.StateEnded && event.Event != model.EventStarted {
+		m.logger.Debug("session event ignored", append(sessionAttrs(s), "event", event.Event, "reason", "session_ended")...)
 		return s, nil
 	}
 	// Claude Code 的 hook 不带 turn_id，且主 agent 与 Task 子代理触发的工具事件共用
@@ -69,6 +97,7 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 		}
 	}
 	if isTaskResult(event.Event) && event.TurnID != "" && s.LastTurnID != "" && s.LastTurnID != event.TurnID {
+		m.logger.Debug("session event ignored", append(sessionAttrs(s), "event", event.Event, "turn_id", event.TurnID, "reason", "stale_turn")...)
 		return s, nil
 	}
 	if event.TurnID != "" {
@@ -77,6 +106,7 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 			// failure may still correct a Stop for the same, most recent turn.
 			if !isTaskResult(event.Event) || previous != model.EventCompleted ||
 				event.Event == model.EventCompleted || s.LastTurnID != event.TurnID {
+				m.logger.Debug("session event ignored", append(sessionAttrs(s), "event", event.Event, "turn_id", event.TurnID, "reason", "closed_turn", "previous", previous)...)
 				return s, nil
 			}
 		}
@@ -123,24 +153,47 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 		// 心跳只刷新 LastEventAt，不改变当前状态。
 		s.State = stateForEvent(event.Event)
 	}
-	if !exists {
-		m.logger.Info(fmt.Sprintf("%s created", sessionLogLabel(s)))
+	if isTaskResult(event.Event) {
+		s.TaskStateAt = receivedAt
+	} else if !isTaskState(s.State) {
+		s.TaskStateAt = time.Time{}
 	}
-	if s.ProcessPID > 1 && (s.ProcessPID != oldPID || s.ProcessStart != oldProcessStart) {
-		m.logger.Info(fmt.Sprintf("%s process PID detected", sessionLogLabel(s)))
-	}
-	if oldState != s.State {
-		message := fmt.Sprintf("%s changed from %s to %s", sessionLogLabel(s), oldState, s.State)
-		if s.LastTask != nil {
-			message += fmt.Sprintf(" last_task=%s", s.LastTask.Status)
-			if s.LastTask.Message != "" {
-				message += fmt.Sprintf(" task_message=%q", s.LastTask.Message)
+	wasActive := isActiveState(oldState)
+	isActive := isActiveState(s.State)
+	if isActive && !wasActive {
+		if oldState != model.StateStale {
+			s.TaskSeconds = 0
+		}
+		s.TaskRunningAt = now
+	} else if !isActive && wasActive && !s.TaskRunningAt.IsZero() {
+		if seconds := now.Sub(s.TaskRunningAt) / time.Second; seconds > 0 {
+			if uint64(s.TaskSeconds)+uint64(seconds) > uint64(^uint32(0)) {
+				s.TaskSeconds = ^uint32(0)
+			} else {
+				s.TaskSeconds += uint32(seconds)
 			}
 		}
-		m.logger.Info(message)
+		s.TaskRunningAt = time.Time{}
+	}
+	if !exists {
+		m.logger.Info("session created", sessionAttrs(s)...)
+	}
+	if s.ProcessPID > 1 && (s.ProcessPID != oldPID || s.ProcessStart != oldProcessStart) {
+		m.logger.Info("session process PID detected", sessionAttrs(s)...)
+	}
+	if oldState != s.State {
+		attrs := append(sessionAttrs(s), "from", oldState, "to", s.State)
+		if s.LastTask != nil {
+			attrs = append(attrs, "last_task", s.LastTask.Status)
+			if s.LastTask.Message != "" {
+				attrs = append(attrs, "task_message", s.LastTask.Message)
+			}
+		}
+		m.logger.Info("session state changed", attrs...)
 	}
 	// map 里存的是结构体值，不是指针。改完局部变量 s 后必须写回，否则修改会丢失。
 	m.sessions[key] = s
+	m.notify(Change{Provider: s.Provider, SessionID: s.SessionID, Kind: event.Event, At: now})
 	return s, nil
 }
 
@@ -160,7 +213,7 @@ func (m *Manager) Snapshot() model.Status {
 	})
 	overall := "idle"
 	// 展示时优先呈现需要处理或有异常的会话。
-	for _, state := range []string{model.StatePermissionRequired, model.StateWaitingForInput, model.StateWorking, model.StateStale, model.StateReady, model.StateInitializing, model.StateOffline} {
+	for _, state := range []string{model.StatePermissionRequired, model.StateWaitingForInput, model.StateThinking, model.StateWorking, model.StateStale, model.StateTaskFailed, model.StateTaskCanceled, model.StateTaskSuccess, model.StateReady, model.StateInitializing, model.StateOffline} {
 		if counts[state] > 0 {
 			overall = state
 			break
@@ -202,6 +255,7 @@ func (m *Manager) UpdateContext(provider, sessionID string, usage *model.Context
 		s.ContextUsage = nil
 	}
 	m.sessions[key] = s
+	m.notify(Change{Provider: provider, SessionID: sessionID})
 	return true
 }
 
@@ -218,7 +272,7 @@ func (m *Manager) Expire(now time.Time) int {
 			if id, found := m.discover(s.Provider, s.CWD); found && id.PID > 1 && id.Start != "" {
 				s.ProcessPID, s.ProcessStart = id.PID, id.Start
 				m.sessions[key] = s
-				m.logger.Info(fmt.Sprintf("%s process PID detected", sessionLogLabel(s)))
+				m.logger.Info("session process PID detected", sessionAttrs(s)...)
 			}
 		}
 		if s.ProcessPID > 1 {
@@ -231,44 +285,62 @@ func (m *Manager) Expire(now time.Time) int {
 				s.LastMessage = "Agent process exited"
 				s.LastEventAt = now
 				s.ContextUsage = nil
+				s.TaskStateAt = time.Time{}
 				m.sessions[key] = s
 				changed++
-				m.logger.Info(fmt.Sprintf("%s changed from %s to ended (process exited)", sessionLogLabel(s), oldState))
+				m.notify(Change{Provider: s.Provider, SessionID: s.SessionID})
+				m.logger.Info("session state changed", append(sessionAttrs(s), "from", oldState, "to", model.StateEnded, "reason", "process_exited")...)
 				continue
 			}
 		}
-		if s.State == model.StateWorking && now.Sub(s.LastEventAt) >= m.timeout {
-			s.State = model.StateStale
+		if isTaskState(s.State) && !s.TaskStateAt.IsZero() && now.Sub(s.TaskStateAt) >= time.Minute {
+			oldState := s.State
+			s.State = model.StateReady
+			s.TaskStateAt = time.Time{}
 			m.sessions[key] = s
 			changed++
-			m.logger.Info(fmt.Sprintf("%s changed from working to stale", sessionLogLabel(s)))
+			m.notify(Change{Provider: s.Provider, SessionID: s.SessionID})
+			m.logger.Info("session state changed", append(sessionAttrs(s), "from", oldState, "to", model.StateReady, "reason", "task_display_timeout")...)
+			continue
+		}
+		if (s.State == model.StateWorking || s.State == model.StateThinking) && now.Sub(s.LastEventAt) >= m.timeout {
+			oldState := s.State
+			s.State = model.StateStale
+			if !s.TaskRunningAt.IsZero() {
+				if seconds := now.Sub(s.TaskRunningAt) / time.Second; seconds > 0 {
+					if uint64(s.TaskSeconds)+uint64(seconds) > uint64(^uint32(0)) {
+						s.TaskSeconds = ^uint32(0)
+					} else {
+						s.TaskSeconds += uint32(seconds)
+					}
+				}
+				s.TaskRunningAt = time.Time{}
+			}
+			m.sessions[key] = s
+			changed++
+			m.notify(Change{Provider: s.Provider, SessionID: s.SessionID})
+			m.logger.Info("session state changed", append(sessionAttrs(s), "from", oldState, "to", model.StateStale, "reason", "timeout")...)
 		}
 	}
 	return changed
 }
 
-func sessionLogLabel(s model.Session) string {
+func sessionAttrs(s model.Session) []any {
 	id := s.SessionID
 	if len(id) > 8 {
 		id = id[len(id)-8:]
 	}
-	label := fmt.Sprintf("Session %s (%s", id, s.Provider)
+	attrs := []any{"session_id", id, "provider", s.Provider}
 	if s.ProcessPID > 1 {
-		label += fmt.Sprintf(", pid=%d", s.ProcessPID)
-	} else if _, known := adapter.Get(s.Provider); known {
-		label += ", pid=unavailable"
+		attrs = append(attrs, "pid", s.ProcessPID)
 	}
 	if s.CWD != "" {
-		label += fmt.Sprintf(", cwd=%q", s.CWD)
-	} else {
-		label += ", cwd=unavailable"
+		attrs = append(attrs, "cwd", s.CWD)
 	}
 	if s.Model != "" {
-		label += fmt.Sprintf(", model=%q", s.Model)
-	} else {
-		label += ", model=unavailable"
+		attrs = append(attrs, "model", s.Model)
 	}
-	return label + ")"
+	return attrs
 }
 
 // RunExpiry 每隔 interval 扫描一次，直到 stop 被关闭。
@@ -299,11 +371,25 @@ func isTaskResult(event string) bool {
 	return event == model.EventCompleted || event == model.EventCancelled || event == model.EventFailed
 }
 
+func isTaskState(state string) bool {
+	return state == model.StateTaskSuccess || state == model.StateTaskCanceled || state == model.StateTaskFailed
+}
+
+func isActiveState(state string) bool {
+	return state == model.StateWorking || state == model.StateThinking || state == model.StateWaitingForInput || state == model.StatePermissionRequired
+}
+
 // stateForEvent 把事件收成会话状态。心跳在 Apply 里被单独处理，不会走到这里改变状态。
 func stateForEvent(event string) string {
 	switch event {
-	case model.EventStarted, model.EventCompleted, model.EventFailed, model.EventCancelled:
+	case model.EventStarted:
 		return model.StateReady
+	case model.EventCompleted:
+		return model.StateTaskSuccess
+	case model.EventFailed:
+		return model.StateTaskFailed
+	case model.EventCancelled:
+		return model.StateTaskCanceled
 	case model.EventWorking, model.EventHeartbeat:
 		return model.StateWorking
 	case model.EventWaitingForInput:

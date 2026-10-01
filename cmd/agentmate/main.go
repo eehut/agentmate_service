@@ -20,12 +20,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	// 模块路径来自 go.mod 的 module agentmate。
 	// internal/ 前缀是 Go 的可见性约定：这个目录只能被本模块内部 import。
 	"agentmate/internal/codexusage"
+	"agentmate/internal/device"
 	"agentmate/internal/hook"
 	"agentmate/internal/httpapi"
 	"agentmate/internal/install"
@@ -93,6 +95,7 @@ Daemon options:
   -listen string             Listen address (default 127.0.0.1:8765)
   -session-timeout duration  Session inactivity timeout (default 5m)
   -log-level string          Log level: debug, info, warn, or error (default info)
+  -device-ports string       Comma-separated serial ports to probe (default automatic USB scan)
 
 Hook options:
   -provider string  Provider name: codex or claude (required)
@@ -113,6 +116,7 @@ func runDaemon(args []string) {
 	listen := fs.String("listen", "127.0.0.1:8765", "listen address")
 	timeout := fs.Duration("session-timeout", 5*time.Minute, "session inactivity timeout")
 	logLevelName := fs.String("log-level", "info", "log level: debug, info, warn, or error")
+	devicePorts := fs.String("device-ports", "", "comma-separated device serial ports")
 	_ = fs.Parse(args) // ExitOnError 模式下解析失败会直接退出，这里的 error 到不了。
 	logLevel, err := parseLogLevel(*logLevelName)
 	if err != nil {
@@ -120,13 +124,13 @@ func runDaemon(args []string) {
 		os.Exit(2)
 	}
 	logger := slog.New(plainlog.New(os.Stdout, logLevel))
-	if err := serveDaemon(*listen, *timeout, logger); err != nil {
-		logger.Error(fmt.Sprintf("AgentMate daemon stopped: %v", err))
+	if err := serveDaemon(*listen, *timeout, logger, *devicePorts); err != nil {
+		logger.Error("AgentMate daemon stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func serveDaemon(address string, timeout time.Duration, logger *slog.Logger) error {
+func serveDaemon(address string, timeout time.Duration, logger *slog.Logger, portList string) error {
 	tcpListener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
@@ -153,11 +157,33 @@ func serveDaemon(address string, timeout time.Duration, logger *slog.Logger) err
 	usage := codexusage.New()
 	go usage.Run(stop)
 	go codexusage.RunSessionContext(stop, manager)
-	server := &http.Server{Handler: httpapi.New(manager, logger, usage)}
+	var ports []string
+	if portList != "" {
+		for _, p := range strings.Split(portList, ",") {
+			p = strings.TrimSpace(p)
+			if p != "" {
+				ports = append(ports, p)
+			}
+		}
+	}
+	devices, err := device.New(manager, usage, logger, ports)
+	if err != nil {
+		return fmt.Errorf("initialize devices: %w", err)
+	}
+	deviceContext, cancelDevices := context.WithCancel(context.Background())
+	defer cancelDevices()
+	go devices.Run(deviceContext)
+	server := &http.Server{Handler: httpapi.NewWithDevices(manager, logger, usage, devices)}
 	serveErrors := make(chan error, 2)
 	go func() { serveErrors <- server.Serve(tcpListener) }()
 	go func() { serveErrors <- server.Serve(unixListener) }()
-	logger.Info(fmt.Sprintf("AgentMate daemon starting version=%s listen=%s socket=%s session_timeout=%s", version.Version, address, socketPath, timeout))
+	logger.Info("AgentMate daemon starting",
+		"version", version.Version,
+		"listen", address,
+		"socket", socketPath,
+		"session_timeout", timeout.String(),
+		"device_ports", len(ports),
+	)
 	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
 	select {

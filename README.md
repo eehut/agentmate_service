@@ -10,10 +10,10 @@ Provider 行为集中在 `internal/adapter`：`CodexAdapter` 与 `ClaudeAdapter`
 go build -buildvcs=false -o agentmate ./cmd/agentmate
 ```
 
-服务版本定义在 `internal/version.Version`，当前为 `0.1.0`。`agentmate version` 会打印版本，daemon 启动时会记录， `GET /healthz` 也会返回。发布构建可在不改源码的情况下覆盖该变量：
+服务版本定义在 `internal/version.Version`。`agentmate version` 会打印版本，daemon 启动时会记录， `GET /healthz` 也会返回。发布构建可在不改源码的情况下覆盖该变量：
 
 ```bash
-go build -buildvcs=false -ldflags "-X agentmate/internal/version.Version=0.1.0" -o agentmate ./cmd/agentmate
+go build -buildvcs=false -ldflags "-X agentmate/internal/version.Version=1.2.3" -o agentmate ./cmd/agentmate
 ```
 
 在 macOS 上构建时，Apple Silicon 使用 `GOOS=darwin GOARCH=arm64`，Intel Mac 使用 `GOOS=darwin GOARCH=amd64`。安装脚本也支持 Linux 二进制。
@@ -21,12 +21,15 @@ go build -buildvcs=false -ldflags "-X agentmate/internal/version.Version=0.1.0" 
 ## 安装
 
 ```bash
-./install.sh ./agentmate
+./install.sh
 ```
 
-若要替换现有 hook，使用：
+默认安装脚本所在目录下的 `agentmate`。也可以显式指定二进制路径，例如 `./install.sh ./agentmate`。
+
+若要替换现有 hook，使用 `-F` 或 `--replace-hooks`：
 
 ```bash
+./install.sh -F
 ./install.sh --replace-hooks ./agentmate
 ```
 
@@ -55,6 +58,12 @@ Daemon 默认在 `127.0.0.1:8765` 提供浏览器与 API 服务。Hook 使用私
 
 在浏览器打开 `http://127.0.0.1:8765/` 可查看所有已检测会话的实时面板（若按上文修改了 `-listen`，则使用对应端口）。页面与 `/v1/status` 共用 daemon 的 HTTP 端口，每两秒刷新；已结束的会话在 daemon 重启前仍可见。
 
+## ESP32 设备
+
+Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/cu.*` 或 Linux `/dev/ttyUSB*` 端口，并通过 AgentMate `HELLO` 确认协议。也可用 `-device-ports /dev/cu.usbserialXXXX` 指定端口；多个端口用逗号分隔。macOS 自动读取 USB 厂商 ID 需要启用 cgo 构建；不含 cgo 的 macOS 构建需指定端口。正常模式设备接入后直接校时并同步会话和用量，无需配对。新烧录设备若处于产测模式，面板会提示先完成产测并通过 `AT+MODE=NORMAL` 切换模式。面板还提供 TFT 亮度、灯环亮度和旋转角度设置。
+
+`GET /v1/devices` 返回设备状态；`PATCH /v1/devices/{device_id}/settings` 每次接收一项设置，如 `{"tft_brightness":128}`、`{"led_brightness":64}` 或 `{"rotation":90}`。写操作排队后返回 `202`，再读取设备列表查看结果。设备写接口只接受本机回环地址且 Origin 与 Host 同源的请求。
+
 页面还会显示 Codex 账号配额窗口：已用百分比与重置时间。AgentMate 通过本地共享 Codex app-server 的 Unix socket 每分钟读取一次 `account/rateLimits/read`，并在 `/v1/codex-usage` 提供缓存结果。这需要本地 Codex app-server 正在运行，且 Codex 登录能提供 ChatGPT 速率限制。若任一条件不满足，配额区域会显示不可用；会话监控仍会继续。
 
 每个会话面板还可单独显示上下文窗口占用，与账号配额无关。对 Claude Code，`configure-hooks` 会安装 AgentMate 的 `statusLine` 包装器，转发 Claude 的 `context_window.used_percentage`，然后用原始 JSON 输入执行已有的 status-line 命令。Claude 的百分比在首次模型响应前以及 compaction 后短暂不可用。对 Codex，AgentMate 订阅本地共享 app-server 中已加载的 thread，并通过 `thread/tokenUsage/updated` 获取最新上下文读数与模型窗口大小。无法订阅的独立 Codex 会话，以及未上报窗口大小的会话，会显示「未知」而不是估算百分比。可选的 `context_usage` 对象会出现在 `/v1/status` 与 `/v1/sessions`；`POST /v1/context-usage` 通过现有本地事件传输接收 Claude status-line 读数。
@@ -79,6 +88,6 @@ printf '%s' '{"session_id":"demo-1","cwd":"/tmp/demo","hook_event_name":"Session
   | ./agentmate hook --provider codex
 ```
 
-会话状态仅保存在内存中。新会话初始为 `initializing`；`SessionStart` 变为 `ready`，prompt 与工具活动变为 `working`，`Stop`、`Interrupt` 或上报的任务失败回到 `ready`。`PermissionRequest` 对应 `permission_required`，`SessionEnd` 对应 `ended`。显式的 `waiting_for_input` 事件仍可供能识别真实输入请求的客户端使用。独立的可选 `last_task` 对象会在后续工作与 session 结束后保留最近一次任务结果：`status`（`completed`、`cancelled` 或 `failed`）、可选 `turn_id`、`finished_at` 与可选 `message`。Codex 的 `Stop` 表示完成，`Interrupt` 表示取消；Claude Code 的 `StopFailure` 表示失败。未产生失败 hook 的 Codex 连接失败无法仅凭 hook 分类，因此 AgentMate 不会从静默推断结果。Codex 的 `Stop` hook 之后也可能被另一个 Stop hook 继续。
+会话状态仅保存在内存中。新会话初始为 `initializing`；`SessionStart` 变为 `ready`，prompt 与工具活动变为 `working`。`Stop`、`Interrupt` 或上报的任务失败分别变为 `task_success`、`task_canceled`、`task_failed`，从服务收到结果起展示一分钟后回到 `ready`；新一轮任务等有效状态可以提前覆盖。心跳不会延长展示时间。`PermissionRequest` 对应 `permission_required`，`SessionEnd` 对应 `ended`。`thinking` 已预留为工作中的特殊状态，当前 provider 不产生该状态；显式的 `waiting_for_input` 事件仍可供能识别真实输入请求的客户端使用。独立的可选 `last_task` 对象会在后续工作与 session 结束后保留最近一次任务结果：`status`（`completed`、`cancelled` 或 `failed`）、可选 `turn_id`、`finished_at` 与可选 `message`。旧版 v1.0 设备会收到兼容的 `ready` 状态，v1.1 及更新固件可显示任务完成态。Codex 的 `Stop` 表示完成，`Interrupt` 表示取消；Claude Code 的 `StopFailure` 表示失败。未产生失败 hook 的 Codex 连接失败无法仅凭 hook 分类，因此 AgentMate 不会从静默推断结果。Codex 的 `Stop` hook 之后也可能被另一个 Stop hook 继续。
 
-`working` 状态下，若五分钟内没有新事件，会话会变为 `stale`（状态近期未更新）；可用 `-session-timeout` 修改该阈值。空闲的 `ready` 与用户操作状态不会仅因时间流逝而变为 stale。AgentMate 在 `SessionStart` 时将 Codex 与 Claude Code 会话关联到 CLI PID，对没有 PID 的会话每五秒重试发现，并以相同间隔检查关联进程。若进程退出但没有 `SessionEnd` hook，下一次检查时会话会变为 `ended`。在 Linux 上，当 hook 通过共享 server 运行或不在 CLI 进程树内时，AgentMate 会搜索 `PWD` 与会话工作目录匹配的 CLI 进程；仅当该目录能唯一确定一个 CLI 进程树时才关联 PID。多个匹配的 CLI 树、不支持的平台或无法访问的进程信息会导致 PID 不可用，这些会话依赖生命周期 hook 与现有的 working 会话超时。升级后请重新运行 `configure-hooks`；已有 AgentMate hook 条目会更新，且不会移除其他 hook。
+`working` 或 `thinking` 状态下，若五分钟内没有新事件，会话会变为 `stale`（状态近期未更新）；可用 `-session-timeout` 修改该阈值。空闲的 `ready` 与用户操作状态不会仅因时间流逝而变为 stale。AgentMate 在 `SessionStart` 时将 Codex 与 Claude Code 会话关联到 CLI PID，对没有 PID 的会话每五秒重试发现，并以相同间隔检查关联进程。若进程退出但没有 `SessionEnd` hook，下一次检查时会话会变为 `ended`。在 Linux 上，当 hook 通过共享 server 运行或不在 CLI 进程树内时，AgentMate 会搜索 `PWD` 与会话工作目录匹配的 CLI 进程；仅当该目录能唯一确定一个 CLI 进程树时才关联 PID。多个匹配的 CLI 树、不支持的平台或无法访问的进程信息会导致 PID 不可用，这些会话依赖生命周期 hook 与现有的 working 会话超时。升级后请重新运行 `configure-hooks`；已有 AgentMate hook 条目会更新，且不会移除其他 hook。

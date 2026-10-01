@@ -1,0 +1,801 @@
+package device
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"agentmate/internal/adapter"
+	"agentmate/internal/codexusage"
+	"agentmate/internal/service"
+)
+
+type Status struct {
+	DeviceID        string         `json:"device_id"`
+	Port            string         `json:"port"`
+	Model           string         `json:"model,omitempty"`
+	Firmware        string         `json:"firmware,omitempty"`
+	State           string         `json:"state"`
+	MaxSessions     int            `json:"max_sessions,omitempty"`
+	MaxUsageEntries int            `json:"max_usage_entries,omitempty"`
+	LastHeartbeatAt *time.Time     `json:"last_heartbeat_at,omitempty"`
+	Error           string         `json:"error,omitempty"`
+	Settings        map[string]int `json:"settings,omitempty"`
+}
+type job struct {
+	kind, setting string
+	value         int
+}
+type connection struct {
+	mgr          *Manager
+	port         string
+	client       *atClient
+	status       Status
+	jobs         chan job
+	changes      chan service.Change
+	desired      map[string]projected
+	everSelected map[string]bool
+	syncID       uint64
+	lastUsage    string
+	lastPing     time.Time
+	lastTime     time.Time
+	lastAudit    time.Time
+	onlineSince  time.Time
+	pingFailures int
+	jobPending   bool
+	taskStates   bool
+}
+type Manager struct {
+	mu          sync.Mutex
+	logger      *slog.Logger
+	sessions    *service.Manager
+	usage       *codexusage.Collector
+	epoch       string
+	ports       []string
+	byPort      map[string]*connection
+	byID        map[string]*connection
+	history     map[string]Status
+	sessionKeys map[string]string
+	nextKey     uint64
+	changes     <-chan service.Change
+	nextAttempt map[string]time.Time
+	attempts    map[string]int
+	syncIDs     map[string]uint64
+}
+
+func New(sessions *service.Manager, usage *codexusage.Collector, logger *slog.Logger, ports []string) (*Manager, error) {
+	epoch, err := randomHex(16)
+	if err != nil {
+		return nil, err
+	}
+	return &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]Status{}, sessionKeys: map[string]string{}, changes: sessions.SubscribeChanges(), nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}}, nil
+}
+func (m *Manager) List() []Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	items := make([]Status, 0, len(m.history)+len(m.byID))
+	for id, s := range m.history {
+		if c := m.byID[id]; c != nil {
+			s = c.status
+		}
+		s.Settings = cloneSettings(s.Settings)
+		items = append(items, s)
+	}
+	for id, c := range m.byID {
+		if _, ok := m.history[id]; !ok {
+			s := c.status
+			s.Settings = cloneSettings(s.Settings)
+			items = append(items, s)
+		}
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].DeviceID < items[j].DeviceID })
+	return items
+}
+func cloneSettings(in map[string]int) map[string]int {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]int, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
+func supportsTaskStates(firmware string) bool {
+	parts := strings.Split(strings.TrimPrefix(firmware, "v"), ".")
+	if !strings.HasPrefix(firmware, "v") || len(parts) < 2 {
+		return false
+	}
+	major, majorErr := strconv.Atoi(parts[0])
+	minor, minorErr := strconv.Atoi(parts[1])
+	return majorErr == nil && minorErr == nil && (major > 1 || major == 1 && minor >= 1)
+}
+
+var ErrOffline = errors.New("device offline")
+var ErrConflict = errors.New("device not ready")
+
+func (m *Manager) Queue(id string, j job) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := m.byID[id]
+	if c == nil {
+		return ErrOffline
+	}
+	if c.jobPending {
+		return ErrConflict
+	}
+	if j.kind == "settings" && c.status.State != "online" {
+		return ErrConflict
+	}
+	select {
+	case c.jobs <- j:
+		c.jobPending = true
+		return nil
+	default:
+		return ErrConflict
+	}
+}
+func (m *Manager) Set(id, setting string, value int) error {
+	return m.Queue(id, job{kind: "settings", setting: setting, value: value})
+}
+
+func (m *Manager) Run(ctx context.Context) {
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	m.scan(ctx)
+	for {
+		select {
+		case <-ctx.Done():
+			m.mu.Lock()
+			for _, c := range m.byPort {
+				if c.client != nil {
+					c.client.close()
+				}
+			}
+			m.mu.Unlock()
+			return
+		case <-ticker.C:
+			m.scan(ctx)
+		case change := <-m.changes:
+			m.mu.Lock()
+			for _, c := range m.byPort {
+				select {
+				case c.changes <- change:
+				default:
+				}
+			}
+			m.mu.Unlock()
+		}
+	}
+}
+func (m *Manager) scan(ctx context.Context) {
+	ports, err := discoverPorts(m.ports)
+	if err != nil {
+		m.logger.Warn("serial enumeration failed", "error", err)
+		return
+	}
+	if len(ports) > 0 {
+		m.logger.Debug("serial scan", "ports", len(ports))
+	}
+	for _, port := range ports {
+		m.mu.Lock()
+		_, busy := m.byPort[port]
+		switch {
+		case busy:
+			m.logger.Debug("serial probe skipped", "port", port, "reason", "busy")
+		case len(m.byPort) >= 8:
+			m.logger.Debug("serial probe skipped", "port", port, "reason", "connection_capacity")
+		case time.Now().Before(m.nextAttempt[port]):
+			m.logger.Debug("serial probe skipped", "port", port, "reason", "backoff")
+		default:
+			m.logger.Info("device probe started", "port", port)
+			c := &connection{mgr: m, port: port, jobs: make(chan job, 8), changes: make(chan service.Change, 128), desired: map[string]projected{}, everSelected: map[string]bool{}, status: Status{Port: port, State: "probing"}}
+			m.byPort[port] = c
+			go c.run(ctx)
+		}
+		m.mu.Unlock()
+	}
+}
+func (m *Manager) sessionKey(identity string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if key := m.sessionKeys[identity]; key != "" {
+		return key
+	}
+	m.nextKey++
+	key := "s" + strconv.FormatUint(m.nextKey, 36)
+	m.sessionKeys[identity] = key
+	return key
+}
+func (c *connection) setState(state, problem string) {
+	m := c.mgr
+	m.mu.Lock()
+	previous := c.status.State
+	c.status.State = state
+	c.status.Error = problem
+	if c.status.DeviceID != "" && (m.byID[c.status.DeviceID] == nil || m.byID[c.status.DeviceID] == c) {
+		m.history[c.status.DeviceID] = c.status
+	}
+	deviceID, port := c.status.DeviceID, c.port
+	m.mu.Unlock()
+	if previous == state && problem == "" {
+		return
+	}
+	attrs := []any{"port", port, "from", previous, "to", state}
+	if deviceID != "" {
+		attrs = append([]any{"device_id", deviceID}, attrs...)
+	}
+	if problem != "" {
+		attrs = append(attrs, "detail", problem)
+	}
+	switch state {
+	case "degraded":
+		m.logger.Warn("device state changed", attrs...)
+	default:
+		m.logger.Info("device state changed", attrs...)
+	}
+}
+func (c *connection) run(ctx context.Context) {
+	defer func() {
+		c.clientClose()
+		m := c.mgr
+		m.mu.Lock()
+		delete(m.byPort, c.port)
+		m.attempts[c.port]++
+		shift := m.attempts[c.port] - 1
+		if shift > 4 {
+			shift = 4
+		}
+		backoff := time.Duration(1<<shift) * time.Second
+		m.nextAttempt[c.port] = time.Now().Add(backoff)
+		deviceID := c.status.DeviceID
+		previous := c.status.State
+		wentOffline := false
+		if c.status.DeviceID != "" {
+			if m.byID[c.status.DeviceID] == c {
+				delete(m.byID, c.status.DeviceID)
+				c.status.State = "offline"
+				m.history[c.status.DeviceID] = c.status
+				wentOffline = true
+			}
+		}
+		m.mu.Unlock()
+		m.logger.Debug("device connection closed", "port", c.port, "device_id", deviceID, "backoff_sec", int(backoff/time.Second))
+		if wentOffline && previous != "offline" {
+			m.logger.Info("device state changed", "device_id", deviceID, "port", c.port, "from", previous, "to", "offline", "reason", "connection_closed")
+		}
+	}()
+	client, err := openPort(c.port, c.mgr.logger)
+	if err != nil {
+		c.mgr.logger.Debug("serial probe failed", "port", c.port, "error", err)
+		return
+	}
+	c.mgr.mu.Lock()
+	c.client = client
+	c.mgr.mu.Unlock()
+	// Opening the serial port can reset the board. Discard ROM startup output.
+	time.Sleep(1500 * time.Millisecond)
+	if err := client.port.ResetInputBuffer(); err != nil {
+		c.mgr.logger.Debug("serial input reset failed", "port", c.port, "error", err)
+		return
+	}
+	h, err := client.probe()
+	if err != nil {
+		c.mgr.logger.Debug("device handshake failed", "port", c.port, "error", err)
+		return
+	}
+	c.status.DeviceID = h.ID
+	c.status.Model = h.Model
+	c.status.Firmware = h.Firmware
+	c.status.MaxSessions = h.Sessions
+	c.status.MaxUsageEntries = h.Usage
+	c.taskStates = supportsTaskStates(h.Firmware)
+	c.mgr.logger.Info("device discovered", "device_id", h.ID, "port", c.port, "model", h.Model, "firmware", h.Firmware, "sessions", h.Sessions)
+	c.mgr.mu.Lock()
+	if other := c.mgr.byID[h.ID]; other != nil && other != c {
+		c.mgr.mu.Unlock()
+		c.mgr.logger.Warn("duplicate device ID", "device_id", h.ID, "port", c.port)
+		c.setState("conflict", "duplicate device ID")
+		return
+	}
+	if len(c.mgr.byID) >= 4 {
+		c.mgr.mu.Unlock()
+		c.setState("capacity_reached", "online device limit reached")
+		return
+	}
+	c.mgr.byID[h.ID] = c
+	c.mgr.history[h.ID] = c.status
+	c.mgr.mu.Unlock()
+	for h.Mode == "FACTORY" {
+		c.setState("factory", "switch device to NORMAL mode after factory testing")
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+		h, err = client.handshake()
+		if err != nil || h.ID != c.status.DeviceID {
+			return
+		}
+	}
+	if err := c.initialize(); err != nil {
+		c.setState("degraded", err.Error())
+	} else {
+		c.onlineSince = time.Now()
+		c.mgr.mu.Lock()
+		c.mgr.attempts[c.port] = 0
+		c.mgr.mu.Unlock()
+		c.setState("online", "")
+	}
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case j := <-c.jobs:
+			c.handleJob(j)
+			c.mgr.mu.Lock()
+			c.jobPending = false
+			c.mgr.mu.Unlock()
+			if c.status.State == "degraded" {
+				return
+			}
+		case ch := <-c.changes:
+			if c.status.State == "online" {
+				if err := c.reconcile(); err != nil {
+					c.setState("degraded", err.Error())
+					return
+				}
+				if !ch.At.Before(c.onlineSince) {
+					c.sendEvent(ch)
+				}
+			}
+		case <-tick.C:
+			if c.status.State == "online" {
+				if err := c.reconcile(); err != nil {
+					c.setState("degraded", err.Error())
+					return
+				}
+				if time.Since(c.lastAudit) > time.Minute {
+					if err := c.audit(); err != nil {
+						c.setState("degraded", err.Error())
+						return
+					}
+				}
+				if time.Since(c.lastTime) > 30*time.Minute {
+					if err := c.syncTime(); err != nil {
+						c.setState("degraded", err.Error())
+						return
+					}
+				}
+				if time.Since(c.lastPing) >= 10*time.Second {
+					if err := c.ping(); err != nil {
+						c.pingFailures++
+						c.mgr.logger.Debug("device heartbeat failed", "device_id", c.status.DeviceID, "failures", c.pingFailures, "error", err)
+						if c.pingFailures >= 3 {
+							c.setState("offline", err.Error())
+							return
+						}
+					} else {
+						c.pingFailures = 0
+					}
+				}
+			}
+		}
+	}
+}
+func (c *connection) clientClose() {
+	if c.client != nil {
+		c.client.close()
+	}
+}
+func (c *connection) send(command string) ([]string, error) {
+	return c.client.command(command, 2*time.Second)
+}
+func (c *connection) handleJob(j job) {
+	switch j.kind {
+	case "settings":
+		command := map[string]string{"tft_brightness": "TFTBRIGHT", "led_brightness": "LEDBRIGHT", "rotation": "TFTROTATE"}[j.setting]
+		c.mgr.logger.Debug("device setting apply", "device_id", c.status.DeviceID, "setting", j.setting, "value", j.value)
+		_, err := c.send(fmt.Sprintf("AT+%s=%d", command, j.value))
+		if err != nil {
+			c.setState("online", err.Error())
+			return
+		}
+		if err = c.querySetting(j.setting, command); err != nil {
+			c.setState("online", err.Error())
+		} else {
+			c.setState("online", "")
+		}
+	}
+}
+func (c *connection) initialize() error {
+	c.mgr.logger.Info("device initializing", "device_id", c.status.DeviceID)
+	if err := c.syncTime(); err != nil {
+		return err
+	}
+	if err := c.fullSync(); err != nil {
+		return err
+	}
+	for setting, command := range map[string]string{"tft_brightness": "TFTBRIGHT", "led_brightness": "LEDBRIGHT", "rotation": "TFTROTATE"} {
+		if err := c.querySetting(setting, command); err != nil {
+			c.mgr.logger.Warn("device setting query failed", "device_id", c.status.DeviceID, "setting", setting, "error", err)
+		}
+	}
+	c.lastPing = time.Now()
+	c.mgr.logger.Info("device ready", "device_id", c.status.DeviceID)
+	return nil
+}
+func (c *connection) querySetting(setting, command string) error {
+	lines, err := c.send("AT+" + command + "?")
+	if err != nil {
+		return err
+	}
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "+"+command+":") {
+		return errors.New("invalid setting response")
+	}
+	v, err := strconv.Atoi(strings.TrimPrefix(lines[0], "+"+command+":"))
+	if err != nil {
+		return err
+	}
+	c.mgr.mu.Lock()
+	if c.status.Settings == nil {
+		c.status.Settings = map[string]int{}
+	}
+	c.status.Settings[setting] = v
+	c.mgr.history[c.status.DeviceID] = c.status
+	c.mgr.mu.Unlock()
+	c.mgr.logger.Debug("device setting read", "device_id", c.status.DeviceID, "setting", setting, "value", v)
+	return nil
+}
+func (c *connection) ping() error {
+	c.lastPing = time.Now()
+	nonce, err := randomHex(4)
+	if err != nil {
+		return err
+	}
+	lines, err := c.client.command("AT+PING="+nonce, 5*time.Second)
+	if err != nil {
+		return err
+	}
+	if len(lines) != 1 || !strings.HasPrefix(lines[0], "+PONG:"+nonce+",") {
+		return errors.New("invalid PONG response")
+	}
+	if _, err := strconv.ParseUint(strings.TrimPrefix(lines[0], "+PONG:"+nonce+","), 10, 64); err != nil {
+		return err
+	}
+	now := time.Now()
+	c.mgr.mu.Lock()
+	c.status.LastHeartbeatAt = &now
+	c.mgr.history[c.status.DeviceID] = c.status
+	c.mgr.mu.Unlock()
+	return nil
+}
+func (c *connection) syncTime() error {
+	for tries := 0; tries < 3; tries++ {
+		start := time.Now()
+		lines, err := c.send(fmt.Sprintf("AT+TIME=%d", start.UnixMilli()))
+		end := time.Now()
+		if err != nil {
+			return err
+		}
+		if len(lines) != 1 || !strings.HasPrefix(lines[0], "+TIME:") {
+			return errors.New("invalid TIME response")
+		}
+		f := strings.Split(strings.TrimPrefix(lines[0], "+TIME:"), ",")
+		if len(f) != 2 {
+			return errors.New("invalid TIME fields")
+		}
+		deviceMS, err := strconv.ParseInt(f[0], 10, 64)
+		if err != nil {
+			return err
+		}
+		if _, err = strconv.ParseUint(f[1], 10, 64); err != nil {
+			return err
+		}
+		mid := start.Add(end.Sub(start) / 2).UnixMilli()
+		delta := deviceMS - mid
+		if delta < 0 {
+			delta = -delta
+		}
+		if delta <= 100 {
+			c.lastTime = end
+			return nil
+		}
+	}
+	c.lastTime = time.Now()
+	return nil
+}
+func (c *connection) sendEvent(ch service.Change) {
+	if ch.Kind != "permission_required" && ch.Kind != "completed" && ch.Kind != "failed" && ch.Kind != "cancelled" {
+		c.mgr.logger.Debug("device event skipped", "device_id", c.status.DeviceID, "kind", ch.Kind, "reason", "not_alertable")
+		return
+	}
+	identity := ch.Provider + ":" + ch.SessionID
+	a, known := adapter.Get(ch.Provider)
+	if !known {
+		c.mgr.logger.Debug("device event skipped", "device_id", c.status.DeviceID, "kind", ch.Kind, "reason", "unknown_provider")
+		return
+	}
+	key := c.mgr.sessionKey(identity)
+	if !c.everSelected[key] {
+		c.mgr.logger.Debug("device event skipped", "device_id", c.status.DeviceID, "session_key", key, "kind", ch.Kind, "reason", "not_selected")
+		return
+	}
+	id, err := randomHex(16)
+	if err != nil {
+		return
+	}
+	when := ch.At.Unix()
+	if when <= 0 {
+		when = time.Now().Unix()
+	}
+	command := fmt.Sprintf("AT+EVENT=%s,%s,%s,%s,%s,%d", c.mgr.epoch, id, key, a.Name(), ch.Kind, when)
+	c.mgr.logger.Debug("device event send", "device_id", c.status.DeviceID, "session_key", key, "kind", ch.Kind, "provider", a.Name())
+	_, err = c.send(command)
+	if err != nil {
+		if _, retryErr := c.send(command); retryErr != nil {
+			c.mgr.logger.Warn("device alert failed", "device_id", c.status.DeviceID, "kind", ch.Kind, "error", retryErr)
+		}
+	}
+}
+func (c *connection) desiredSessions() map[string]projected {
+	result := map[string]projected{}
+	for _, s := range selected(c.mgr.sessions.Snapshot(), c.status.MaxSessions) {
+		identity := s.Provider + ":" + s.SessionID
+		key := c.mgr.sessionKey(identity)
+		p := projected{key: key, identity: identity, payload: sessionPayloadForDevice(s, c.taskStates), session: s}
+		if old, ok := c.desired[key]; ok {
+			p.revision = old.revision
+			if p.payload != old.payload {
+				p.revision++
+			}
+		} else {
+			p.revision = 1
+		}
+		result[key] = p
+	}
+	return result
+}
+func sortedKeys(in map[string]projected) []string {
+	out := make([]string, 0, len(in))
+	for k := range in {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+func (c *connection) reconcile() error {
+	if c.everSelected == nil {
+		c.everSelected = map[string]bool{}
+	}
+	next := c.desiredSessions()
+	deleted, upserted := 0, 0
+	for _, key := range sortedKeys(c.desired) {
+		if _, ok := next[key]; !ok {
+			if _, err := c.send("AT+DELETE=" + c.mgr.epoch + "," + key); err != nil {
+				return err
+			}
+			delete(c.desired, key)
+			deleted++
+		}
+	}
+	for _, key := range sortedKeys(next) {
+		p := next[key]
+		old, ok := c.desired[key]
+		if ok && old.payload == p.payload {
+			continue
+		}
+		if _, err := c.send(sessionCommand(c.mgr.epoch, p, time.Now())); err != nil {
+			return err
+		}
+		c.desired[key] = p
+		c.everSelected[key] = true
+		upserted++
+	}
+	if deleted > 0 || upserted > 0 {
+		c.mgr.logger.Debug("device reconcile", "device_id", c.status.DeviceID, "delete", deleted, "upsert", upserted)
+	}
+	return c.syncUsage(false, time.Time{})
+}
+func (c *connection) syncUsage(force bool, deadline time.Time) error {
+	commands := usageCommands(c.mgr.epoch, c.mgr.usage.Snapshot(), c.status.MaxUsageEntries)
+	encoded, _ := json.Marshal(commands)
+	fingerprint := string(encoded)
+	if !force && fingerprint == c.lastUsage {
+		return nil
+	}
+	if !deadline.IsZero() && time.Now().After(deadline) {
+		return errors.New("device full sync timeout")
+	}
+	if _, err := c.send("AT+USAGECLEAR=" + c.mgr.epoch + ",codex"); err != nil {
+		return err
+	}
+	for _, command := range commands {
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return errors.New("device full sync timeout")
+		}
+		if _, err := c.send(command); err != nil {
+			return err
+		}
+	}
+	c.lastUsage = fingerprint
+	c.mgr.logger.Debug("device usage sync", "device_id", c.status.DeviceID, "commands", len(commands), "force", force)
+	return nil
+}
+func parseList(lines []string) (string, map[string]uint64, error) {
+	if len(lines) == 0 || !strings.HasPrefix(lines[0], "+LIST:") {
+		return "", nil, errors.New("missing LIST response")
+	}
+	f := strings.Split(strings.TrimPrefix(lines[0], "+LIST:"), ",")
+	if len(f) != 3 {
+		return "", nil, errors.New("invalid LIST fields")
+	}
+	count, err := strconv.Atoi(f[1])
+	if err != nil || count < 0 || count != len(lines)-1 {
+		return "", nil, errors.New("invalid LIST count")
+	}
+	capacity, err := strconv.Atoi(f[2])
+	if err != nil || capacity < 1 || capacity > 16 || count > capacity || (f[0] != "-" && !validHex(f[0], 32)) || (f[0] == "-" && count != 0) {
+		return "", nil, errors.New("invalid LIST capacity")
+	}
+	items := map[string]uint64{}
+	for _, line := range lines[1:] {
+		if !strings.HasPrefix(line, "+ITEM:") {
+			return "", nil, errors.New("invalid ITEM response")
+		}
+		v := strings.Split(strings.TrimPrefix(line, "+ITEM:"), ",")
+		if len(v) != 2 {
+			return "", nil, errors.New("invalid ITEM fields")
+		}
+		if !validShortKey(v[0], 8) {
+			return "", nil, errors.New("invalid ITEM key")
+		}
+		rev, e := strconv.ParseUint(v[1], 10, 64)
+		if e != nil || rev == 0 {
+			return "", nil, errors.New("invalid ITEM revision")
+		}
+		if _, duplicate := items[v[0]]; duplicate {
+			return "", nil, errors.New("duplicate ITEM key")
+		}
+		items[v[0]] = rev
+	}
+	return f[0], items, nil
+}
+func validShortKey(s string, max int) bool {
+	if len(s) == 0 || len(s) > max {
+		return false
+	}
+	for _, b := range []byte(s) {
+		if b >= 'a' && b <= 'z' || b >= '0' && b <= '9' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+func (c *connection) fullSync() error {
+	if c.everSelected == nil {
+		c.everSelected = map[string]bool{}
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	checkDeadline := func() error {
+		if time.Now().After(deadline) {
+			return errors.New("device full sync timeout")
+		}
+		return nil
+	}
+	lines, err := c.send("AT+LIST?")
+	if err != nil {
+		return err
+	}
+	epoch, items, err := parseList(lines)
+	if err != nil {
+		return err
+	}
+	next := c.desiredSessions()
+	if epoch == c.mgr.epoch {
+		for key, p := range next {
+			if oldRev, exists := items[key]; exists && oldRev >= p.revision {
+				if oldRev == ^uint64(0) {
+					return errors.New("device revision exhausted")
+				}
+				p.revision = oldRev + 1
+				next[key] = p
+			}
+		}
+		for key := range items {
+			if err := checkDeadline(); err != nil {
+				return err
+			}
+			if _, ok := next[key]; !ok {
+				if _, err := c.send("AT+DELETE=" + c.mgr.epoch + "," + key); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	c.mgr.mu.Lock()
+	c.mgr.syncIDs[c.status.DeviceID]++
+	c.syncID = c.mgr.syncIDs[c.status.DeviceID]
+	c.mgr.mu.Unlock()
+	if err := checkDeadline(); err != nil {
+		return err
+	}
+	if _, err := c.send(fmt.Sprintf("AT+SYNCBEGIN=%s,%d", c.mgr.epoch, c.syncID)); err != nil {
+		return err
+	}
+	for _, key := range sortedKeys(next) {
+		if err := checkDeadline(); err != nil {
+			return err
+		}
+		p := next[key]
+		if _, err := c.send(sessionCommand(c.mgr.epoch, p, time.Now())); err != nil {
+			return err
+		}
+	}
+	if err := checkDeadline(); err != nil {
+		return err
+	}
+	if _, err := c.send(fmt.Sprintf("AT+SYNCEND=%s,%d", c.mgr.epoch, c.syncID)); err != nil {
+		return err
+	}
+	c.desired = next
+	for key := range next {
+		c.everSelected[key] = true
+	}
+	if err := c.audit(); err != nil {
+		return err
+	}
+	if err := checkDeadline(); err != nil {
+		return err
+	}
+	c.mgr.logger.Debug("device full sync", "device_id", c.status.DeviceID, "sync_id", c.syncID, "sessions", len(next))
+	return c.syncUsage(true, deadline)
+}
+func (c *connection) audit() error {
+	c.lastAudit = time.Now()
+	lines, err := c.send("AT+LIST?")
+	if err != nil {
+		return err
+	}
+	epoch, items, err := parseList(lines)
+	if err != nil {
+		return err
+	}
+	if epoch != c.mgr.epoch {
+		return errors.New("device epoch mismatch")
+	}
+	for key := range items {
+		if _, ok := c.desired[key]; !ok {
+			if _, err := c.send("AT+DELETE=" + c.mgr.epoch + "," + key); err != nil {
+				return err
+			}
+		}
+	}
+	for _, key := range sortedKeys(c.desired) {
+		p := c.desired[key]
+		if items[key] != p.revision {
+			if current, exists := items[key]; exists && current >= p.revision {
+				if current == ^uint64(0) {
+					return errors.New("device revision exhausted")
+				}
+				p.revision = current + 1
+				c.desired[key] = p
+			}
+			if _, err := c.send(sessionCommand(c.mgr.epoch, p, time.Now())); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

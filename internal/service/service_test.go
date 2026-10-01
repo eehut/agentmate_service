@@ -1,8 +1,10 @@
 package service
 
 import (
+	"bytes"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -55,13 +57,13 @@ func TestCodexTurnLifecycleAndLateToolEvent(t *testing.T) {
 	if got := apply(model.EventWorking, "turn1"); got != model.StateWorking {
 		t.Fatalf("working = %s", got)
 	}
-	if got := apply(model.EventCompleted, "turn1"); got != model.StateReady {
+	if got := apply(model.EventCompleted, "turn1"); got != model.StateTaskSuccess {
 		t.Fatalf("stop = %s", got)
 	}
 	if result := m.Snapshot().Sessions[0].LastTask; result == nil || result.Status != model.EventCompleted || result.TurnID != "turn1" || result.FinishedAt.IsZero() {
 		t.Fatalf("completed result = %+v", result)
 	}
-	if got := apply(model.EventWorking, "turn1"); got != model.StateReady {
+	if got := apply(model.EventWorking, "turn1"); got != model.StateTaskSuccess {
 		t.Fatalf("late tool = %s", got)
 	}
 	if got := apply(model.EventWorking, "turn2"); got != model.StateWorking {
@@ -96,14 +98,14 @@ func TestClaudeLateSubagentToolEventDoesNotReopenCompletedTurn(t *testing.T) {
 		t.Fatalf("user prompt = %s", got)
 	}
 	// 主 agent Stop：关闭该 turn，置为 completed。
-	if got := apply(model.EventCompleted, "Stop"); got != model.StateReady {
+	if got := apply(model.EventCompleted, "Stop"); got != model.StateTaskSuccess {
 		t.Fatalf("stop = %s", got)
 	}
 	if result := m.Snapshot().Sessions[0].LastTask; result == nil || result.Status != model.EventCompleted {
 		t.Fatalf("completed result = %+v", result)
 	}
 	// 子代理工具事件在 Stop 之后迟到（working）：应被 closedTurns 守卫忽略，状态保持 ready。
-	if got := apply(model.EventWorking, "PostToolUse"); got != model.StateReady {
+	if got := apply(model.EventWorking, "PostToolUse"); got != model.StateTaskSuccess {
 		t.Fatalf("late subagent tool = %s", got)
 	}
 	// 新一轮 UserPromptSubmit：开启新 turn，正常回到 working。
@@ -125,12 +127,12 @@ func TestTaskResultIsSeparateFromSessionState(t *testing.T) {
 	}
 	apply(model.EventWorking, "turn1", "", 0)
 	s := apply(model.EventCompleted, "turn1", "done", time.Second)
-	if s.State != model.StateReady || s.LastTask == nil || s.LastTask.Status != model.EventCompleted || s.LastTask.Message != "done" {
+	if s.State != model.StateTaskSuccess || s.LastTask == nil || s.LastTask.Status != model.EventCompleted || s.LastTask.Message != "done" {
 		t.Fatalf("completed: %+v", s)
 	}
 	apply(model.EventWorking, "turn2", "", 2*time.Second)
 	s = apply(model.EventCancelled, "turn2", "", 3*time.Second)
-	if s.State != model.StateReady || s.LastTask == nil || s.LastTask.Status != model.EventCancelled || s.LastTask.TurnID != "turn2" || !s.LastTask.FinishedAt.Equal(now.Add(3*time.Second)) {
+	if s.State != model.StateTaskCanceled || s.LastTask == nil || s.LastTask.Status != model.EventCancelled || s.LastTask.TurnID != "turn2" || !s.LastTask.FinishedAt.Equal(now.Add(3*time.Second)) {
 		t.Fatalf("cancelled: %+v", s)
 	}
 	if got := apply(model.EventCompleted, "turn2", "late stop", 4*time.Second); got.LastTask.Status != model.EventCancelled {
@@ -141,7 +143,7 @@ func TestTaskResultIsSeparateFromSessionState(t *testing.T) {
 		t.Fatalf("old turn changed active turn: %+v", got)
 	}
 	s = apply(model.EventFailed, "turn3", "connection timeout", 6*time.Second)
-	if s.State != model.StateReady || s.LastTask == nil || s.LastTask.Status != model.EventFailed || s.LastTask.Message != "connection timeout" {
+	if s.State != model.StateTaskFailed || s.LastTask == nil || s.LastTask.Status != model.EventFailed || s.LastTask.Message != "connection timeout" {
 		t.Fatalf("failed: %+v", s)
 	}
 	s = apply(model.EventEnded, "", "", 7*time.Second)
@@ -156,6 +158,84 @@ func TestInterruptCorrectsStopForSameTurn(t *testing.T) {
 	s, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventCancelled, TurnID: "turn1"})
 	if err != nil || s.LastTask == nil || s.LastTask.Status != model.EventCancelled {
 		t.Fatalf("interrupt after stop: %+v, err=%v", s, err)
+	}
+}
+
+func TestTaskStatesExpireWithoutClearingLastResult(t *testing.T) {
+	for _, tc := range []struct {
+		event, state string
+	}{
+		{model.EventCompleted, model.StateTaskSuccess},
+		{model.EventCancelled, model.StateTaskCanceled},
+		{model.EventFailed, model.StateTaskFailed},
+	} {
+		t.Run(tc.event, func(t *testing.T) {
+			m := testManager(5 * time.Minute)
+			base := time.Unix(1000, 0)
+			m.clock = func() time.Time { return base }
+			_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventWorking, TurnID: "turn1", Timestamp: base.Add(-time.Second)})
+			result, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: tc.event, TurnID: "turn1", Timestamp: base})
+			if err != nil || result.State != tc.state || !result.TaskStateAt.Equal(base) {
+				t.Fatalf("result state: %+v, error: %v", result, err)
+			}
+			_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventHeartbeat, Timestamp: base.Add(30 * time.Second)})
+			if changed := m.Expire(base.Add(59 * time.Second)); changed != 0 {
+				t.Fatalf("expired early: %d", changed)
+			}
+			if changed := m.Expire(base.Add(time.Minute)); changed != 1 {
+				t.Fatalf("expiry changes: %d", changed)
+			}
+			s := m.Snapshot().Sessions[0]
+			if s.State != model.StateReady || s.LastTask == nil || s.LastTask.Status != tc.event || !s.TaskStateAt.IsZero() {
+				t.Fatalf("expired result: %+v", s)
+			}
+			if changed := m.Expire(base.Add(2 * time.Minute)); changed != 0 {
+				t.Fatalf("repeated expiry: %d", changed)
+			}
+		})
+	}
+}
+
+func TestTaskStateIsPreemptedByNextTurnAndCorrection(t *testing.T) {
+	m := testManager(5 * time.Minute)
+	base := time.Unix(1000, 0)
+	apply := func(event, turn string, offset time.Duration) model.Session {
+		t.Helper()
+		m.clock = func() time.Time { return base.Add(offset) }
+		s, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: event, TurnID: turn, Timestamp: base.Add(offset)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	apply(model.EventWorking, "turn1", 0)
+	apply(model.EventCompleted, "turn1", time.Second)
+	corrected := apply(model.EventCancelled, "turn1", 2*time.Second)
+	if corrected.State != model.StateTaskCanceled || !corrected.TaskStateAt.Equal(base.Add(2*time.Second)) {
+		t.Fatalf("corrected state: %+v", corrected)
+	}
+	if got := apply(model.EventWorking, "turn1", 3*time.Second).State; got != model.StateTaskCanceled {
+		t.Fatalf("late same-turn work: %s", got)
+	}
+	working := apply(model.EventWorking, "turn2", 4*time.Second)
+	if working.State != model.StateWorking || !working.TaskStateAt.IsZero() || working.LastTask.Status != model.EventCancelled {
+		t.Fatalf("next turn: %+v", working)
+	}
+	if changed := m.Expire(base.Add(time.Minute + 3*time.Second)); changed != 0 {
+		t.Fatalf("old completion expired new turn: %d", changed)
+	}
+}
+
+func TestDelayedResultGetsFullDisplayWindow(t *testing.T) {
+	m := testManager(time.Minute)
+	receivedAt := time.Unix(2000, 0)
+	m.clock = func() time.Time { return receivedAt }
+	s, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventFailed, Timestamp: receivedAt.Add(-2 * time.Minute)})
+	if err != nil || !s.TaskStateAt.Equal(receivedAt) || !s.LastTask.FinishedAt.Equal(receivedAt.Add(-2*time.Minute)) {
+		t.Fatalf("delayed result: %+v, error: %v", s, err)
+	}
+	if changed := m.Expire(receivedAt.Add(59 * time.Second)); changed != 0 {
+		t.Fatalf("delayed result expired early: %d", changed)
 	}
 }
 
@@ -314,7 +394,10 @@ func TestExpireSkipsDiscoveryForEndedSessions(t *testing.T) {
 	_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventStarted, CWD: "/tmp/proj", Timestamp: now})
 	_, _ = m.Apply(model.AgentEvent{Provider: "codex", SessionID: "s", Event: model.EventEnded, Timestamp: now.Add(time.Second)})
 	called := false
-	m.discover = func(provider, cwd string) (process.Identity, bool) { called = true; return process.Identity{PID: 1, Start: "x"}, true }
+	m.discover = func(provider, cwd string) (process.Identity, bool) {
+		called = true
+		return process.Identity{PID: 1, Start: "x"}, true
+	}
 	m.Expire(now.Add(2 * time.Second))
 	if called {
 		t.Fatal("discover called for ended session")
@@ -340,5 +423,52 @@ func TestClaudeProcessExitEndsAnyActiveState(t *testing.T) {
 	got := m.Snapshot().Sessions[0]
 	if got.State != model.StateEnded || got.ProcessPID != s.ProcessPID || got.LastMessage != "Agent process exited" {
 		t.Fatalf("session after process exit = %+v", got)
+	}
+}
+
+func TestTaskTimingAcrossStaleAndCompletion(t *testing.T) {
+	m := testManager(5 * time.Second)
+	base := time.Unix(1000, 0)
+	apply := func(event string, at time.Time) {
+		t.Helper()
+		if _, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "timed", Event: event, Timestamp: at, TurnID: "turn-1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(model.EventWorking, base)
+	if changed := m.Expire(base.Add(6 * time.Second)); changed != 1 {
+		t.Fatalf("expire changed %d", changed)
+	}
+	s := m.Snapshot().Sessions[0]
+	if s.State != model.StateStale || s.TaskSeconds != 6 || !s.TaskRunningAt.IsZero() {
+		t.Fatalf("stale timing: %+v", s)
+	}
+	apply(model.EventWorking, base.Add(10*time.Second))
+	apply(model.EventCompleted, base.Add(14*time.Second))
+	s = m.Snapshot().Sessions[0]
+	if s.TaskSeconds != 10 || !s.TaskRunningAt.IsZero() || s.LastTask.Status != model.EventCompleted {
+		t.Fatalf("completed timing: %+v", s)
+	}
+}
+
+func TestSessionLifecycleLogsAndIgnoredEventDebug(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	m := NewManager(time.Minute, logger)
+	if _, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "session-abcd1234", Event: model.EventWorking, TurnID: "turn-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "session-abcd1234", Event: model.EventCompleted, TurnID: "turn-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "session-abcd1234", Event: model.EventWorking, TurnID: "turn-1"}); err != nil {
+		t.Fatal(err)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "session created") || !strings.Contains(out, "session state changed") || !strings.Contains(out, "from=working") || !strings.Contains(out, "to=task_success") {
+		t.Fatalf("missing session lifecycle logs: %s", out)
+	}
+	if !strings.Contains(out, "session event ignored") || !strings.Contains(out, "reason=closed_turn") {
+		t.Fatalf("missing ignored-event debug log: %s", out)
 	}
 }

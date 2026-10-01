@@ -4,14 +4,17 @@ package httpapi
 import (
 	"embed"
 	"encoding/json"
-	"fmt"
+	"errors"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
 	"agentmate/internal/codexusage"
+	"agentmate/internal/device"
 	"agentmate/internal/model"
 	"agentmate/internal/service"
 	"agentmate/internal/version"
@@ -29,6 +32,7 @@ type Server struct {
 	manager *service.Manager
 	logger  *slog.Logger
 	usage   *codexusage.Collector
+	devices *device.Manager
 }
 
 // New 注册路由并返回 http.Handler。
@@ -39,6 +43,14 @@ func New(manager *service.Manager, logger *slog.Logger, usage ...*codexusage.Col
 	if len(usage) > 0 {
 		s.usage = usage[0]
 	}
+	return s.routes()
+}
+
+func NewWithDevices(manager *service.Manager, logger *slog.Logger, usage *codexusage.Collector, devices *device.Manager) http.Handler {
+	return (&Server{manager: manager, logger: logger, usage: usage, devices: devices}).routes()
+}
+
+func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux() // ServeMux 按 URL 路径把请求分给不同处理函数。
 	mux.HandleFunc("/{$}", s.index)
 	if images, err := fs.Sub(imagesFS, "images"); err == nil {
@@ -50,7 +62,113 @@ func New(manager *service.Manager, logger *slog.Logger, usage ...*codexusage.Col
 	mux.HandleFunc("/v1/status", s.status)
 	mux.HandleFunc("/v1/codex-usage", s.codexUsage)
 	mux.HandleFunc("/v1/sessions", s.sessions)
-	return logging(mux, logger)
+	mux.HandleFunc("/v1/devices", s.deviceList)
+	mux.HandleFunc("/v1/devices/", s.deviceAction)
+	return logging(mux, s.logger)
+}
+
+func (s *Server) deviceList(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	if s.devices == nil {
+		writeJSON(w, 200, []device.Status{})
+		return
+	}
+	writeJSON(w, 200, s.devices.List())
+}
+
+func localDeviceWrite(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return false
+	}
+	requestHost := (&url.URL{Host: r.Host}).Hostname()
+	if parsed := net.ParseIP(requestHost); parsed == nil || !parsed.IsLoopback() {
+		if requestHost != "localhost" {
+			return false
+		}
+	}
+	origin, err := url.Parse(r.Header.Get("Origin"))
+	if err != nil || origin.Scheme != "http" || !strings.EqualFold(origin.Host, r.Host) {
+		return false
+	}
+	return true
+}
+func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
+	if s.devices == nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !localDeviceWrite(r) {
+		http.Error(w, "local same-origin request required", 403)
+		return
+	}
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/devices/"), "/")
+	if len(parts) < 2 || len(parts) > 3 || len(parts[0]) != 32 {
+		http.NotFound(w, r)
+		return
+	}
+	id := parts[0]
+	var err error
+	switch {
+	case len(parts) == 2 && parts[1] == "settings" && r.Method == http.MethodPatch:
+		var input map[string]int
+		if decodeDeviceJSON(w, r, &input) != nil {
+			return
+		}
+		if len(input) != 1 {
+			http.Error(w, "exactly one setting required", 400)
+			return
+		}
+		for setting, value := range input {
+			if setting != "tft_brightness" && setting != "led_brightness" && setting != "rotation" {
+				http.Error(w, "unknown setting", 400)
+				return
+			}
+			if setting == "rotation" {
+				if value != 0 && value != 90 && value != 180 && value != 270 {
+					http.Error(w, "invalid rotation", 400)
+					return
+				}
+			} else if value < 0 || value > 255 {
+				http.Error(w, "invalid brightness", 400)
+				return
+			}
+			s.logger.Info("device setting update requested", "device_id", id, "setting", setting, "value", value)
+			err = s.devices.Set(id, setting, value)
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if errors.Is(err, device.ErrOffline) {
+		http.Error(w, err.Error(), 503)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), 409)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+func decodeDeviceJSON(w http.ResponseWriter, r *http.Request, v any) error {
+	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		http.Error(w, "application/json required", 400)
+		return errors.New("content type")
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		http.Error(w, "invalid JSON", 400)
+		return err
+	}
+	return nil
 }
 
 func (s *Server) contextUsage(w http.ResponseWriter, r *http.Request) {
@@ -133,8 +251,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		if marshalErr != nil {
 			payload = []byte("<unavailable>")
 		}
-		s.logger.Debug(fmt.Sprintf("Hook received provider=%s hook=%s session_id=%q event=%s payload=%s",
-			event.Provider, event.SourceHook, event.SessionID, event.Event, payload))
+		s.logger.Debug("hook received",
+			"provider", event.Provider,
+			"hook", event.SourceHook,
+			"session_id", event.SessionID,
+			"event", event.Event,
+			"payload", string(payload),
+		)
 	}
 	writeJSON(w, http.StatusAccepted, updated)
 }
@@ -160,7 +283,7 @@ func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 func logging(next http.Handler, logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(w, r)
-		logger.Debug("HTTP " + r.Method + " " + r.URL.Path)
+		logger.Debug("HTTP request", "method", r.Method, "path", r.URL.Path)
 	})
 }
 

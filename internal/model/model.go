@@ -19,11 +19,15 @@ const (
 	EventEnded              = "ended"
 )
 
-// 会话状态描述当前活动；一轮任务的结果由 Session.LastTask 单独记录。
+// 会话状态描述当前展示阶段；一轮任务的结果由 Session.LastTask 单独记录。
 const (
 	StateWorking            = "working"
+	StateThinking           = "thinking"
 	StateWaitingForInput    = "waiting_for_input"
 	StatePermissionRequired = "permission_required"
+	StateTaskSuccess        = "task_success"
+	StateTaskCanceled       = "task_canceled"
+	StateTaskFailed         = "task_failed"
 	StateOffline            = "offline"
 	StateInitializing       = "initializing"
 	StateReady              = "ready"
@@ -85,6 +89,9 @@ type Session struct {
 	ContextUsage   *ContextUsage `json:"context_usage,omitempty"`
 	ProcessPID     int           `json:"process_pid,omitempty"`
 	ProcessStart   string        `json:"process_start,omitempty"`
+	TaskSeconds    uint32        `json:"-"`
+	TaskRunningAt  time.Time     `json:"-"`
+	TaskStateAt    time.Time     `json:"-"`
 }
 
 // Status 是全部会话的汇总，供 /v1/status 返回。

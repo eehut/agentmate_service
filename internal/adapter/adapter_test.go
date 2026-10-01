@@ -52,3 +52,11 @@ func TestTaskResultHooks(t *testing.T) {
 		}
 	}
 }
+
+func TestContextCapabilities(t *testing.T) {
+	codex, _ := Get("codex")
+	claude, _ := Get("claude")
+	if codex.IsContextSupported() || !claude.IsContextSupported() {
+		t.Fatal("incorrect context capabilities")
+	}
+}

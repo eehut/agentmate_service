@@ -38,6 +38,7 @@ type Adapter interface {
 	MapEvent(Payload) (model.AgentEvent, bool)
 	IsCLI(command string) bool
 	IsProcessBoundary(command string) bool
+	IsContextSupported() bool
 }
 
 var adapters = []Adapter{CodexAdapter{}, ClaudeAdapter{}}
@@ -55,9 +56,10 @@ func Get(name string) (Adapter, bool) {
 
 type CodexAdapter struct{}
 
-func (CodexAdapter) Name() string        { return "codex" }
-func (CodexAdapter) DisplayName() string { return "Codex" }
-func (CodexAdapter) CLIName() string     { return "codex" }
+func (CodexAdapter) Name() string             { return "codex" }
+func (CodexAdapter) DisplayName() string      { return "Codex" }
+func (CodexAdapter) CLIName() string          { return "codex" }
+func (CodexAdapter) IsContextSupported() bool { return false }
 func (CodexAdapter) ConfigPath(home string) string {
 	return filepath.Join(home, ".codex", "hooks.json")
 }
@@ -90,9 +92,10 @@ func (CodexAdapter) Hooks(executable string) map[string]any {
 
 type ClaudeAdapter struct{}
 
-func (ClaudeAdapter) Name() string        { return "claude" }
-func (ClaudeAdapter) DisplayName() string { return "Claude Code" }
-func (ClaudeAdapter) CLIName() string     { return "claude" }
+func (ClaudeAdapter) Name() string             { return "claude" }
+func (ClaudeAdapter) DisplayName() string      { return "Claude Code" }
+func (ClaudeAdapter) CLIName() string          { return "claude" }
+func (ClaudeAdapter) IsContextSupported() bool { return true }
 func (ClaudeAdapter) ConfigPath(home string) string {
 	return filepath.Join(home, ".claude", "settings.json")
 }
