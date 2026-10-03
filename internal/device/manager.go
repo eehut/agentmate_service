@@ -50,13 +50,18 @@ type connection struct {
 	onlineSince  time.Time
 	pingFailures int
 	jobPending   bool
-	taskStates   bool
+	lastLocation *time.Location
+	lastOffset   int
 }
+type usageSource interface {
+	Snapshot() codexusage.Snapshot
+}
+
 type Manager struct {
 	mu          sync.Mutex
 	logger      *slog.Logger
 	sessions    *service.Manager
-	usage       *codexusage.Collector
+	usage       usageSource
 	epoch       string
 	ports       []string
 	byPort      map[string]*connection
@@ -68,6 +73,8 @@ type Manager struct {
 	nextAttempt map[string]time.Time
 	attempts    map[string]int
 	syncIDs     map[string]uint64
+	usageIDs    map[string]uint64
+	location    func() *time.Location
 }
 
 func New(sessions *service.Manager, usage *codexusage.Collector, logger *slog.Logger, ports []string) (*Manager, error) {
@@ -75,7 +82,7 @@ func New(sessions *service.Manager, usage *codexusage.Collector, logger *slog.Lo
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]Status{}, sessionKeys: map[string]string{}, changes: sessions.SubscribeChanges(), nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}}, nil
+	return &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]Status{}, sessionKeys: map[string]string{}, changes: sessions.SubscribeChanges(), nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}, nil
 }
 func (m *Manager) List() []Status {
 	m.mu.Lock()
@@ -109,16 +116,6 @@ func cloneSettings(in map[string]int) map[string]int {
 	return out
 }
 
-func supportsTaskStates(firmware string) bool {
-	parts := strings.Split(strings.TrimPrefix(firmware, "v"), ".")
-	if !strings.HasPrefix(firmware, "v") || len(parts) < 2 {
-		return false
-	}
-	major, majorErr := strconv.Atoi(parts[0])
-	minor, minorErr := strconv.Atoi(parts[1])
-	return majorErr == nil && minorErr == nil && (major > 1 || major == 1 && minor >= 1)
-}
-
 var ErrOffline = errors.New("device offline")
 var ErrConflict = errors.New("device not ready")
 
@@ -132,7 +129,7 @@ func (m *Manager) Queue(id string, j job) error {
 	if c.jobPending {
 		return ErrConflict
 	}
-	if j.kind == "settings" && c.status.State != "online" {
+	if c.status.State != "online" {
 		return ErrConflict
 	}
 	select {
@@ -144,7 +141,29 @@ func (m *Manager) Queue(id string, j job) error {
 	}
 }
 func (m *Manager) Set(id, setting string, value int) error {
+	if !validSettingValue(setting, value) {
+		return errors.New("invalid device setting value")
+	}
 	return m.Queue(id, job{kind: "settings", setting: setting, value: value})
+}
+
+func validSettingValue(setting string, value int) bool {
+	switch setting {
+	case "tft_brightness", "led_brightness":
+		return value >= 0 && value <= 100
+	case "rotation":
+		return value == 0 || value == 90 || value == 180 || value == 270
+	default:
+		return false
+	}
+}
+
+// ShowInfo temporarily displays the device information screen; zero closes it.
+func (m *Manager) ShowInfo(id string, seconds int) error {
+	if seconds < 0 || seconds > 60 {
+		return errors.New("invalid information display duration")
+	}
+	return m.Queue(id, job{kind: "show_info", value: seconds})
 }
 
 func (m *Manager) Run(ctx context.Context) {
@@ -297,7 +316,6 @@ func (c *connection) run(ctx context.Context) {
 	c.status.Firmware = h.Firmware
 	c.status.MaxSessions = h.Sessions
 	c.status.MaxUsageEntries = h.Usage
-	c.taskStates = supportsTaskStates(h.Firmware)
 	c.mgr.logger.Info("device discovered", "device_id", h.ID, "port", c.port, "model", h.Model, "firmware", h.Firmware, "sessions", h.Sessions)
 	c.mgr.mu.Lock()
 	if other := c.mgr.byID[h.ID]; other != nil && other != c {
@@ -328,6 +346,7 @@ func (c *connection) run(ctx context.Context) {
 	}
 	if err := c.initialize(); err != nil {
 		c.setState("degraded", err.Error())
+		return
 	} else {
 		c.onlineSince = time.Now()
 		c.mgr.mu.Lock()
@@ -371,11 +390,9 @@ func (c *connection) run(ctx context.Context) {
 						return
 					}
 				}
-				if time.Since(c.lastTime) > 30*time.Minute {
-					if err := c.syncTime(); err != nil {
-						c.setState("degraded", err.Error())
-						return
-					}
+				if err := c.refreshClock(); err != nil {
+					c.setState("degraded", err.Error())
+					return
 				}
 				if time.Since(c.lastPing) >= 10*time.Second {
 					if err := c.ping(); err != nil {
@@ -403,6 +420,13 @@ func (c *connection) send(command string) ([]string, error) {
 }
 func (c *connection) handleJob(j job) {
 	switch j.kind {
+	case "show_info":
+		_, err := c.send(fmt.Sprintf("AT+SHOWINFO=%d", j.value))
+		if err != nil {
+			c.setState("online", err.Error())
+		} else {
+			c.setState("online", "")
+		}
 	case "settings":
 		command := map[string]string{"tft_brightness": "TFTBRIGHT", "led_brightness": "LEDBRIGHT", "rotation": "TFTROTATE"}[j.setting]
 		c.mgr.logger.Debug("device setting apply", "device_id", c.status.DeviceID, "setting", j.setting, "value", j.value)
@@ -447,6 +471,9 @@ func (c *connection) querySetting(setting, command string) error {
 	if err != nil {
 		return err
 	}
+	if !validSettingValue(setting, v) {
+		return errors.New("invalid setting response value")
+	}
 	c.mgr.mu.Lock()
 	if c.status.Settings == nil {
 		c.status.Settings = map[string]int{}
@@ -483,7 +510,9 @@ func (c *connection) ping() error {
 func (c *connection) syncTime() error {
 	for tries := 0; tries < 3; tries++ {
 		start := time.Now()
-		lines, err := c.send(fmt.Sprintf("AT+TIME=%d", start.UnixMilli()))
+		location := c.mgr.hostLocation()
+		offset := utcOffsetMinutes(start, location)
+		lines, err := c.send(fmt.Sprintf("AT+TIME=%d,%d", start.UnixMilli(), offset))
 		end := time.Now()
 		if err != nil {
 			return err
@@ -492,7 +521,7 @@ func (c *connection) syncTime() error {
 			return errors.New("invalid TIME response")
 		}
 		f := strings.Split(strings.TrimPrefix(lines[0], "+TIME:"), ",")
-		if len(f) != 2 {
+		if len(f) != 3 {
 			return errors.New("invalid TIME fields")
 		}
 		deviceMS, err := strconv.ParseInt(f[0], 10, 64)
@@ -502,6 +531,10 @@ func (c *connection) syncTime() error {
 		if _, err = strconv.ParseUint(f[1], 10, 64); err != nil {
 			return err
 		}
+		deviceOffset, err := strconv.Atoi(f[2])
+		if err != nil || deviceOffset != offset {
+			return errors.New("invalid TIME offset")
+		}
 		mid := start.Add(end.Sub(start) / 2).UnixMilli()
 		delta := deviceMS - mid
 		if delta < 0 {
@@ -509,10 +542,20 @@ func (c *connection) syncTime() error {
 		}
 		if delta <= 100 {
 			c.lastTime = end
+			c.lastLocation, c.lastOffset = location, offset
 			return nil
 		}
 	}
-	c.lastTime = time.Now()
+	return errors.New("device clock synchronization exceeded 100ms tolerance")
+}
+func (c *connection) refreshClock() error {
+	location := c.mgr.hostLocation()
+	if time.Since(c.lastTime) > 30*time.Minute || location != c.lastLocation || utcOffsetMinutes(time.Now(), location) != c.lastOffset {
+		if err := c.syncTime(); err != nil {
+			return err
+		}
+		return c.syncUsage(true, time.Time{})
+	}
 	return nil
 }
 func (c *connection) sendEvent(ch service.Change) {
@@ -553,7 +596,7 @@ func (c *connection) desiredSessions() map[string]projected {
 	for _, s := range selected(c.mgr.sessions.Snapshot(), c.status.MaxSessions) {
 		identity := s.Provider + ":" + s.SessionID
 		key := c.mgr.sessionKey(identity)
-		p := projected{key: key, identity: identity, payload: sessionPayloadForDevice(s, c.taskStates), session: s}
+		p := projected{key: key, identity: identity, payload: sessionPayload(s), session: s}
 		if old, ok := c.desired[key]; ok {
 			p.revision = old.revision
 			if p.payload != old.payload {
@@ -608,7 +651,7 @@ func (c *connection) reconcile() error {
 	return c.syncUsage(false, time.Time{})
 }
 func (c *connection) syncUsage(force bool, deadline time.Time) error {
-	commands := usageCommands(c.mgr.epoch, c.mgr.usage.Snapshot(), c.status.MaxUsageEntries)
+	commands := usageCommandsInLocation(c.mgr.epoch, c.mgr.usage.Snapshot(), c.status.MaxUsageEntries, c.mgr.hostLocation())
 	encoded, _ := json.Marshal(commands)
 	fingerprint := string(encoded)
 	if !force && fingerprint == c.lastUsage {
@@ -617,14 +660,39 @@ func (c *connection) syncUsage(force bool, deadline time.Time) error {
 	if !deadline.IsZero() && time.Now().After(deadline) {
 		return errors.New("device full sync timeout")
 	}
-	if _, err := c.send("AT+USAGECLEAR=" + c.mgr.epoch + ",codex"); err != nil {
-		return err
-	}
-	for _, command := range commands {
+	if len(commands) == 0 {
+		if _, err := c.send("AT+USAGECLEAR=" + c.mgr.epoch + ",codex"); err != nil {
+			return err
+		}
+	} else {
+		c.mgr.mu.Lock()
+		if c.mgr.usageIDs == nil {
+			c.mgr.usageIDs = map[string]uint64{}
+		}
+		id := c.mgr.usageIDs[c.status.DeviceID] + 1
+		if id != 0 {
+			c.mgr.usageIDs[c.status.DeviceID] = id
+		}
+		c.mgr.mu.Unlock()
+		if id == 0 {
+			return errors.New("device usage sync identifier exhausted")
+		}
+		batch := fmt.Sprintf("%s,codex,%d", c.mgr.epoch, id)
+		if _, err := c.send("AT+USAGEBEGIN=" + batch); err != nil {
+			return err
+		}
+		for _, command := range commands {
+			if !deadline.IsZero() && time.Now().After(deadline) {
+				return errors.New("device full sync timeout")
+			}
+			if _, err := c.send(command); err != nil {
+				return err
+			}
+		}
 		if !deadline.IsZero() && time.Now().After(deadline) {
 			return errors.New("device full sync timeout")
 		}
-		if _, err := c.send(command); err != nil {
+		if _, err := c.send("AT+USAGEEND=" + batch); err != nil {
 			return err
 		}
 	}

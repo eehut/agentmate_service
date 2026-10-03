@@ -1,0 +1,84 @@
+# 一期设备 UI 的服务端适配
+
+## 范围与字段
+
+服务端与 ESP32 固件共同使用协议主版本 **1**。之前版本未发布，不协商旧字段，也不按固件版本降级任务状态。产测模式只识别并提示用户切换 NORMAL。
+
+| 指令 | 字段顺序 |
+| --- | --- |
+| SESSION | epoch, key, rev, provider, state, last_task, finished_at, task_seconds, ctx_used, ctx_window, ctx_pct_bp, ctx_updated_at, project_name |
+| TIME | unix_ms, utc_offset_minutes |
+| USAGE | epoch, provider, metric_key, window_key, used_bp, reset_at, window_seconds, updated_at, reset_utc_offset_minutes |
+
+- 项目名取 CWD 最后一段；缺 CWD 时取 Project 最后一段。清除控制字符和无效 UTF-8，按字符边界截至 64 个 UTF-8 字节。只保留 ASCII 字母、数字及 `-_.~`，其他字节用 `%HH` 编码；未知项目名也保留末尾空字段。目录名变化参与 payload 比较并递增 revision。完整父路径不会发送给设备。
+- Codex 的四个 context 字段为空，Claude 的未知 context 用四个 `?`；两者都追加项目名。
+- TIME 发送 UTC Unix 毫秒和主机当前时区偏移，响应必须是 `+TIME:<unix_ms>,<uptime_ms>,<offset>`；不接受旧的两字段响应。响应 offset 必须匹配请求。
+- USAGE 的 primary／secondary 窗口使用秒表示时长；offset 根据主机时区在 reset_at 对应时刻计算，支持重置时间跨越夏令时。reset_at 未知时 offset 为 `-`。used_bp 未知时仍保留已知窗口时长、reset_at 和 offset；采集不可用时清除设备用量。
+- 串口命令和单行响应上限为 **512 字节，包含 CRLF**；仅允许 ASCII 线上内容。打开 CH340 时释放 DTR／RTS，防止板卡持续复位；发现前仍清空启动输入。
+
+## 同步与时区
+
+首次连接／重连接：HELLO → TIME → SYNCBEGIN → SESSION → SYNCEND → USAGEBEGIN／USAGE／USAGEEND（无记录时 USAGECLEAR）。LIST 查询用于对账与 revision 恢复，可穿插在同步步骤之间。连接后不重放历史事件；心跳间隔 10 秒；每分钟对账一次。
+
+每 30 分钟、主机时区变化或当前夏令时偏移变化后重新发送 TIME，并强制刷新用量。macOS／Linux 每秒重新检查 `/etc/localtime` 内容，避免 Go 的 time.Local 缓存忽略系统设置变化；配置 TZ 环境变量时优先使用 TZ。时区读取失败时保留最近一次有效时区。其他平台安全回退到 time.Local。
+
+初始化失败会关闭连接并按现有退避重新发现，避免设备长期卡在 degraded。
+
+## 无闪烁的用量刷新
+
+正常采样刷新不先清空记录。服务端发送 `AT+USAGEBEGIN=<epoch>,codex,<sync_id>`、完整 USAGE 列表和 `AT+USAGEEND=<epoch>,codex,<sync_id>`。序号在同一服务进程内按设备递增，与 Session 的同步序号分开；只有 END 成功才保存同步指纹。
+
+固件暂存目标 provider 的完整新快照，保留其他 provider 的条目和已发布画面，END 时一次替换；未再次发送的窗口随提交移除。任一记录出错则不发送 END，连接按现有 degraded／退避流程重建；固件拒绝失败批次，超时、HELLO、断线和 CLEAR 丢弃暂存。采集不可用或无可发送记录仍用 USAGECLEAR。
+
+同页百分比变化只局部重绘；数据仅更新时间戳而文字不变时不提交像素。5 小时／一周标题为 19 px，保留竖线，去掉横线及“重置时间”标签。5 小时只显示 HH:mm；一周日期和时间分别显示在两行。
+
+## 亮度百分比
+
+面板、GET /v1/devices 的 settings 和 PATCH settings 的 tft_brightness／led_brightness 均使用 **0～100 的整数百分比**，例如 75 表示 75%。服务端直接发送 `AT+TFTBRIGHT=75`／`AT+LEDBRIGHT=25`，查询也返回百分比；小数、负数和大于 100 的值无效。旋转角度继续使用 0／90／180／270 度。
+
+固件在调用驱动和保存 NVS 时转换为 0～255 原始值；读取已有 NVS 不改写，升级保留原来的实际亮度。信息页和串口查询共用相同的取整函数；0～100 的任何配置都能精确回读该百分比。产测专用临时驱动命令不属于普通配置。
+
+## 设备信息页
+
+面板的“配置设备”窗口增加显示 10 秒和立即关闭按钮。
+
+`POST /v1/devices/{device_id}/show-info`，Content-Type 为 application/json：
+
+```json
+{"seconds":10}
+```
+
+- seconds 可省略（默认 10）；范围 0～60，0 关闭。
+- 只允许本机回环且 Origin 与 Host 同源的请求。
+- 在线设备入队返回 202；设备离线返回 503；设备未就绪或另有操作待处理返回 409；参数错误返回 400。
+- 202 表示已入队，应用错误从 GET /v1/devices 的 error 字段读取。信息页会被固件中的新注意事项抢占，或在到期后自动关闭。
+- 串口层发送显式 `AT+SHOWINFO=<seconds>`；INFO? 保持文本查询用途。
+
+## 验证
+
+```sh
+# macOS 默认临时目录可能使 Unix socket 测试路径超过系统限制。
+TMPDIR=/tmp go test ./...
+TMPDIR=/tmp go test -race ./internal/device ./internal/httpapi
+go build -buildvcs=false -o /tmp/agentmate-service-check ./cmd/agentmate
+
+# 仅在该端口没有其他进程占用时运行；测试使用独立 epoch 并清理测试数据。
+AGENTMATE_TEST_PORT=/dev/cu.usbserial-10 go test ./internal/device -run TestHardware -count=1 -v
+AGENTMATE_TEST_PORT=/dev/cu.usbserial-10 go test ./internal/httpapi -run TestHardwareDeviceHTTP -count=1 -v
+```
+
+自动测试覆盖中文／特殊字符编码、UTF-8 截断、目录 revision、AT 行长度、未来重置夏令时、未知百分比、时区重载与刷新、严格 TIME 响应、信息页排队／校验／同源限制。
+
+已在 ESP32-C3 的 NORMAL 模式验证新 SESSION 的 GET 往返、TIME 偏移、primary／secondary 用量（含未知百分比）、信息页显示／关闭、重新握手后的完整同步。HTTP 实机测试运行真实设备管理循环，验证发现、初始化、信息页入队／执行和心跳；不会安装 hook 或更改用户配置。
+
+亮度百分比更新已通过全部 Go 测试、设备与 HTTP 包竞态检查，以及固件主机 sanitizer 测试。实机验证 0／1／25／50／75／99／100 设置回读，-1／101／255 拒绝，升级读取既有 NVS，37% 背光／19% 灯环的设备重启保存；安装后的服务端 HTTP 设置与面板百分比显示也已检查。最终恢复测试前的显示百分比。
+
+用量批次更新已通过全量 Go 测试及设备／HTTP 包竞态检查。实机通过原子批次指令、幂等重试、格式与容量失败、保持心跳的 30 秒批次超时、断线恢复，以及 Go 服务端连续提交 12 批用量和移除窗口。新服务端与固件已安装并恢复在线。实际 C 渲染预览与主机测试确认静态用量页提交 0 像素、数字变化仅局部重绘，跨年及单档一周布局位于安全圆内。
+
+设备默认容量为 8 个会话和 4 条用量记录，以 HELLO 实际报告值为准；每个 provider／metric／window 组合占一条用量记录。服务端据此限制会话投影和用量下发，面板显示同一报告值。
+
+## 会话容量优先级（2026-10-03）
+
+容量裁剪：等待授权／输入同级最高，其次成功／失败／取消，再次工作／思考／stale，最后 ready／initializing／offline。同组按 provider＋session ID 稳定排序；设备仅轮播最高组，所有子页 10 秒，灯环跟随当前会话。EVENT 保留去重和关闭信息页，不增加额外切页或闪光。协议字段与容量 8／4 不变。
+
+该优先级调整已通过设备包与全量 Go 测试，更新本机已安装二进制并恢复 LaunchAgent；实机 API 显示 online、容量 8／4、50% 背光和 30% 灯环。固件主机与实机测试验证 10 秒组内轮播、等待组新增不抢切及灯环跟随当前会话。

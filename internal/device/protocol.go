@@ -13,6 +13,8 @@ import (
 	"go.bug.st/serial"
 )
 
+const maxATLineBytes = 512 // Includes the CRLF terminator.
+
 type hello struct {
 	ID, Model, Firmware, Mode string
 	Sessions, Usage           int
@@ -28,7 +30,8 @@ type atError struct{ Code string }
 func (e atError) Error() string { return "device error: " + e.Code }
 
 func openPort(name string, logger *slog.Logger) (*atClient, error) {
-	port, err := serial.Open(name, &serial.Mode{BaudRate: 115200, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit})
+	// Deassert modem lines so CH340 auto-reset wiring cannot hold the MCU in reset.
+	port, err := serial.Open(name, &serial.Mode{BaudRate: 115200, DataBits: 8, Parity: serial.NoParity, StopBits: serial.OneStopBit, InitialStatusBits: &serial.ModemOutputBits{DTR: false, RTS: false}})
 	if err != nil {
 		return nil, fmt.Errorf("open serial port: %w", err)
 	}
@@ -62,8 +65,13 @@ func (c *atClient) command(line string, timeout time.Duration) ([]string, error)
 }
 
 func (c *atClient) doCommand(line string, timeout time.Duration) ([]string, error) {
-	if len(line)+2 > 256 || strings.ContainsAny(line, "\r\n") {
+	if len(line)+2 > maxATLineBytes || strings.ContainsAny(line, "\r\n") {
 		return nil, errors.New("invalid AT command line")
+	}
+	for _, b := range []byte(line) {
+		if b < 32 || b > 126 {
+			return nil, errors.New("non-ASCII AT command")
+		}
 	}
 	deadline := time.Now().Add(timeout)
 	data := []byte(line + "\r\n")
@@ -131,7 +139,7 @@ func (c *atClient) readLine(deadline time.Time) (string, error) {
 			return "", errors.New("non-ASCII AT response")
 		}
 		data = append(data, b)
-		if len(data) > 256 {
+		if len(data) > maxATLineBytes {
 			return "", errors.New("AT response line too long")
 		}
 		if b == '\n' {

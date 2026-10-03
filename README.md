@@ -43,6 +43,38 @@ go build -buildvcs=false -ldflags "-X agentmate/internal/version.Version=1.2.3" 
 
 安装脚本支持 macOS 与 Linux，会将 AgentMate 复制到 `~/.agentmate/bin/agentmate`。以普通用户运行，无需 `sudo`。安装过程中会输出系统与二进制检查、检测到的 provider、配置备份与 hook 写入情况。Hook 会为 PATH 中检测到的 provider（`codex` 和/或 `claude`）配置，并通过可执行文件的绝对路径调用，因此即使 `~/.agentmate/bin` 不在 PATH 中也能工作。
 
+安装完成后会启用用户级登录自启动并立即启动 daemon，重复安装会重启服务。macOS 使用 `~/Library/LaunchAgents/com.agentmate.daemon.plist`；Linux 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agentmate.service`，需要可连接的 systemd 用户服务。服务配置替换前会备份为 `*.agentmate-TIMESTAMP.bak`，服务配置与备份权限均为 `0600`。服务使用默认 daemon 参数，不加载 shell 启动文件。
+
+如果服务管理器不可用或启动失败，安装脚本会保留已安装的二进制和 hooks，并提示自启动未完成。可先手动运行 `~/.agentmate/bin/agentmate daemon`；修复后运行 `~/.agentmate/bin/agentmate configure-service` 重试。macOS 从 SSH 等无 GUI 登录会话安装时，可能需要在图形登录后重试。自启动在用户登录后运行，不安装系统级服务，也不启用 Linux linger。
+
+macOS 服务管理：
+
+```bash
+# 查看状态、启动或重启
+launchctl print "gui/$(id -u)/com.agentmate.daemon"
+launchctl kickstart "gui/$(id -u)/com.agentmate.daemon"
+launchctl kickstart -k "gui/$(id -u)/com.agentmate.daemon"
+# 停止并卸载当前会话中的服务；下次登录仍会加载
+launchctl bootout "gui/$(id -u)/com.agentmate.daemon"
+# 禁用自启动（若服务正在运行，再执行上面的 bootout）
+launchctl disable "gui/$(id -u)/com.agentmate.daemon"
+# 查看日志
+tail -f "$HOME/.agentmate/logs/daemon.log" "$HOME/.agentmate/logs/daemon.err.log"
+```
+
+Linux 服务管理：
+
+```bash
+systemctl --user status agentmate.service
+systemctl --user start agentmate.service
+systemctl --user restart agentmate.service
+systemctl --user stop agentmate.service
+systemctl --user disable --now agentmate.service
+journalctl --user -u agentmate.service -f
+```
+
+重新运行安装脚本或 `configure-service` 会再次启用自启动。重启 daemon 会清空内存中的会话状态。若已经手动启动 daemon，请先停止它，再启动受管理的服务，以免占用相同的监听端口。
+
 若要在终端直接运行 `agentmate`，将 `~/.agentmate/bin` 加入 shell PATH。例如在 shell 启动文件中加入 `export PATH="$HOME/.agentmate/bin:$PATH"`。
 
 ## 运行 daemon
@@ -60,9 +92,11 @@ Daemon 默认在 `127.0.0.1:8765` 提供浏览器与 API 服务。Hook 使用私
 
 ## ESP32 设备
 
-Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/cu.*` 或 Linux `/dev/ttyUSB*` 端口，并通过 AgentMate `HELLO` 确认协议。也可用 `-device-ports /dev/cu.usbserialXXXX` 指定端口；多个端口用逗号分隔。macOS 自动读取 USB 厂商 ID 需要启用 cgo 构建；不含 cgo 的 macOS 构建需指定端口。正常模式设备接入后直接校时并同步会话和用量，无需配对。新烧录设备若处于产测模式，面板会提示先完成产测并通过 `AT+MODE=NORMAL` 切换模式。面板还提供 TFT 亮度、灯环亮度和旋转角度设置。
+Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/cu.*` 或 Linux `/dev/ttyUSB*` 端口，并通过 AgentMate `HELLO` 确认协议。也可用 `-device-ports /dev/cu.usbserialXXXX` 指定端口；多个端口用逗号分隔。macOS 自动读取 USB 厂商 ID 需要启用 cgo 构建；不含 cgo 的 macOS 构建需指定端口。正常模式设备接入后直接校时并同步会话和用量，无需配对。新烧录设备若处于产测模式，面板会提示先完成产测并通过 `AT+MODE=NORMAL` 切换模式。面板还提供 TFT 亮度、灯环亮度、旋转角度设置，以及临时显示／关闭设备信息页。
 
-`GET /v1/devices` 返回设备状态；`PATCH /v1/devices/{device_id}/settings` 每次接收一项设置，如 `{"tft_brightness":128}`、`{"led_brightness":64}` 或 `{"rotation":90}`。写操作排队后返回 `202`，再读取设备列表查看结果。设备写接口只接受本机回环地址且 Origin 与 Host 同源的请求。
+`GET /v1/devices` 返回设备状态；`PATCH /v1/devices/{device_id}/settings` 每次接收一项设置，亮度为 0～100 的整数百分比，如 `{"tft_brightness":75}`、`{"led_brightness":25}` 或 `{"rotation":90}`。`POST /v1/devices/{device_id}/show-info` 接收 `{"seconds":10}`，允许 0～60 秒，0 关闭，省略 seconds 时默认 10 秒。写操作排队后返回 `202`，再读取设备列表查看结果。设备写接口只接受本机回环地址且 Origin 与 Host 同源的请求。
+
+服务端使用扩展后的协议 **1**：SESSION 包含项目目录名，TIME 包含当前 UTC 偏移，USAGE 包含重置时刻的 UTC 偏移，用量通过 BEGIN／END 整批提交，刷新时保留原画面。时区／夏令时变化和每 30 分钟会重新校时。字段、接口与验证方式见 [设备 UI 协议适配](docs/device_ui_protocol.md)。
 
 页面还会显示 Codex 账号配额窗口：已用百分比与重置时间。AgentMate 通过本地共享 Codex app-server 的 Unix socket 每分钟读取一次 `account/rateLimits/read`，并在 `/v1/codex-usage` 提供缓存结果。这需要本地 Codex app-server 正在运行，且 Codex 登录能提供 ChatGPT 速率限制。若任一条件不满足，配额区域会显示不可用；会话监控仍会继续。
 
@@ -88,6 +122,6 @@ printf '%s' '{"session_id":"demo-1","cwd":"/tmp/demo","hook_event_name":"Session
   | ./agentmate hook --provider codex
 ```
 
-会话状态仅保存在内存中。新会话初始为 `initializing`；`SessionStart` 变为 `ready`，prompt 与工具活动变为 `working`。`Stop`、`Interrupt` 或上报的任务失败分别变为 `task_success`、`task_canceled`、`task_failed`，从服务收到结果起展示一分钟后回到 `ready`；新一轮任务等有效状态可以提前覆盖。心跳不会延长展示时间。`PermissionRequest` 对应 `permission_required`，`SessionEnd` 对应 `ended`。`thinking` 已预留为工作中的特殊状态，当前 provider 不产生该状态；显式的 `waiting_for_input` 事件仍可供能识别真实输入请求的客户端使用。独立的可选 `last_task` 对象会在后续工作与 session 结束后保留最近一次任务结果：`status`（`completed`、`cancelled` 或 `failed`）、可选 `turn_id`、`finished_at` 与可选 `message`。旧版 v1.0 设备会收到兼容的 `ready` 状态，v1.1 及更新固件可显示任务完成态。Codex 的 `Stop` 表示完成，`Interrupt` 表示取消；Claude Code 的 `StopFailure` 表示失败。未产生失败 hook 的 Codex 连接失败无法仅凭 hook 分类，因此 AgentMate 不会从静默推断结果。Codex 的 `Stop` hook 之后也可能被另一个 Stop hook 继续。
+会话状态仅保存在内存中。新会话初始为 `initializing`；`SessionStart` 变为 `ready`，prompt 与工具活动变为 `working`。`Stop`、`Interrupt` 或上报的任务失败分别变为 `task_success`、`task_canceled`、`task_failed`，从服务收到结果起展示一分钟后回到 `ready`；新一轮任务等有效状态可以提前覆盖。心跳不会延长展示时间。`PermissionRequest` 对应 `permission_required`，`SessionEnd` 对应 `ended`。`thinking` 已预留为工作中的特殊状态，当前 provider 不产生该状态；显式的 `waiting_for_input` 事件仍可供能识别真实输入请求的客户端使用。独立的可选 `last_task` 对象会在后续工作与 session 结束后保留最近一次任务结果：`status`（`completed`、`cancelled` 或 `failed`）、可选 `turn_id`、`finished_at` 与可选 `message`。设备直接接收任务完成态；服务端与固件使用一致的协议 1 字段，不做旧格式降级。Codex 的 `Stop` 表示完成，`Interrupt` 表示取消；Claude Code 的 `StopFailure` 表示失败。未产生失败 hook 的 Codex 连接失败无法仅凭 hook 分类，因此 AgentMate 不会从静默推断结果。Codex 的 `Stop` hook 之后也可能被另一个 Stop hook 继续。
 
 `working` 或 `thinking` 状态下，若五分钟内没有新事件，会话会变为 `stale`（状态近期未更新）；可用 `-session-timeout` 修改该阈值。空闲的 `ready` 与用户操作状态不会仅因时间流逝而变为 stale。AgentMate 在 `SessionStart` 时将 Codex 与 Claude Code 会话关联到 CLI PID，对没有 PID 的会话每五秒重试发现，并以相同间隔检查关联进程。若进程退出但没有 `SessionEnd` hook，下一次检查时会话会变为 `ended`。在 Linux 上，当 hook 通过共享 server 运行或不在 CLI 进程树内时，AgentMate 会搜索 `PWD` 与会话工作目录匹配的 CLI 进程；仅当该目录能唯一确定一个 CLI 进程树时才关联 PID。多个匹配的 CLI 树、不支持的平台或无法访问的进程信息会导致 PID 不可用，这些会话依赖生命周期 hook 与现有的 working 会话超时。升级后请重新运行 `configure-hooks`；已有 AgentMate hook 条目会更新，且不会移除其他 hook。

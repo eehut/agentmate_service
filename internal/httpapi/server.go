@@ -5,6 +5,7 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -26,13 +27,19 @@ var indexHTML []byte
 //go:embed images
 var imagesFS embed.FS
 
+type deviceController interface {
+	List() []device.Status
+	Set(string, string, int) error
+	ShowInfo(string, int) error
+}
+
 // Server 保存处理请求所需的依赖。字段名小写，所以包外不能直接读写，
 // 只能通过 New 和下面的方法使用。
 type Server struct {
 	manager *service.Manager
 	logger  *slog.Logger
 	usage   *codexusage.Collector
-	devices *device.Manager
+	devices deviceController
 }
 
 // New 注册路由并返回 http.Handler。
@@ -47,7 +54,11 @@ func New(manager *service.Manager, logger *slog.Logger, usage ...*codexusage.Col
 }
 
 func NewWithDevices(manager *service.Manager, logger *slog.Logger, usage *codexusage.Collector, devices *device.Manager) http.Handler {
-	return (&Server{manager: manager, logger: logger, usage: usage, devices: devices}).routes()
+	s := &Server{manager: manager, logger: logger, usage: usage}
+	if devices != nil {
+		s.devices = devices
+	}
+	return s.routes()
 }
 
 func (s *Server) routes() http.Handler {
@@ -136,13 +147,30 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 					http.Error(w, "invalid rotation", 400)
 					return
 				}
-			} else if value < 0 || value > 255 {
-				http.Error(w, "invalid brightness", 400)
+			} else if value < 0 || value > 100 {
+				http.Error(w, "brightness must be between 0 and 100 percent", 400)
 				return
 			}
 			s.logger.Info("device setting update requested", "device_id", id, "setting", setting, "value", value)
 			err = s.devices.Set(id, setting, value)
 		}
+	case len(parts) == 2 && parts[1] == "show-info" && r.Method == http.MethodPost:
+		var input struct {
+			Seconds *int `json:"seconds"`
+		}
+		if decodeDeviceJSON(w, r, &input) != nil {
+			return
+		}
+		seconds := 10
+		if input.Seconds != nil {
+			seconds = *input.Seconds
+		}
+		if seconds < 0 || seconds > 60 {
+			http.Error(w, "seconds must be between 0 and 60", 400)
+			return
+		}
+		s.logger.Info("device information display requested", "device_id", id, "seconds", seconds)
+		err = s.devices.ShowInfo(id, seconds)
 	default:
 		http.NotFound(w, r)
 		return
@@ -167,6 +195,10 @@ func decodeDeviceJSON(w http.ResponseWriter, r *http.Request, v any) error {
 	if err := dec.Decode(v); err != nil {
 		http.Error(w, "invalid JSON", 400)
 		return err
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		http.Error(w, "exactly one JSON value required", 400)
+		return errors.New("trailing JSON value")
 	}
 	return nil
 }

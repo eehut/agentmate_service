@@ -173,17 +173,18 @@
     </header>
     <p id="device-dialog-device"></p>
     <form data-setting="tft_brightness">
-      <label>屏幕亮度<input name="value" type="number" min="0" max="255" required></label>
+      <label>屏幕背光亮度（%）<input name="value" type="number" min="0" max="100" step="1" required></label>
       <button type="submit">设置</button>
     </form>
     <form data-setting="led_brightness">
-      <label>灯环亮度<input name="value" type="number" min="0" max="255" required></label>
+      <label>RGB 灯环亮度（%）<input name="value" type="number" min="0" max="100" step="1" required></label>
       <button type="submit">设置</button>
     </form>
     <form data-setting="rotation">
       <label>屏幕旋转<select name="value"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
       <button type="submit">设置</button>
     </form>
+    <p><button type="button" data-show-info="10">显示设备信息（10 秒）</button> <button type="button" data-show-info="0">关闭设备信息</button></p>
     <p class="result" id="device-dialog-result" role="status" aria-live="polite"></p>
   </dialog>
   <script>
@@ -299,6 +300,23 @@
         deviceDialog.showModal();
       });
       byId("device-dialog-close").addEventListener("click", () => deviceDialog.close());
+      deviceDialog.addEventListener("click", async event => {
+        const button = event.target.closest("button[data-show-info]");
+        if (!button) return;
+        const id = deviceDialog.dataset.deviceId;
+        const seconds = Number(button.dataset.showInfo);
+        button.disabled = true;
+        deviceDialogResult.textContent = "正在提交…";
+        try {
+          const response = await fetch(`/v1/devices/${id}/show-info`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({seconds})});
+          if (!response.ok) throw new Error(await response.text());
+          if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = seconds ? "已请求显示设备信息，设备将在 10 秒后恢复。" : "已请求关闭设备信息。";
+        } catch (error) {
+          if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = `操作失败：${error.message}`;
+        } finally {
+          button.disabled = false;
+        }
+      });
       deviceDialog.addEventListener("submit", async event => {
         const form = event.target.closest("form");
         if (!form) return;

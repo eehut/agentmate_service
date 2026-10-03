@@ -62,6 +62,9 @@ func main() {
 		case "configure-hooks":
 			runConfigureHooks(os.Args[2:])
 			return
+		case "configure-service":
+			runConfigureService(os.Args[2:])
+			return
 		case "daemon":
 			runDaemon(os.Args[2:])
 			return
@@ -81,6 +84,7 @@ Usage:
   %s hook --provider codex|claude [options]
   %s statusline [--original command]
   %s configure-hooks [--replace-hooks]
+  %s configure-service
   %s version
   %s --help
 
@@ -89,6 +93,7 @@ Commands:
   hook             Process a provider hook event from stdin
   statusline       Forward Claude Code context usage from stdin
   configure-hooks  Install hooks for detected providers
+  configure-service  Enable and start the current user's login service
   version          Print the service version
 
 Daemon options:
@@ -103,7 +108,28 @@ Hook options:
 
 Configure-hooks options:
   --replace-hooks   Replace existing hooks instead of merging them
-`, name, name, name, name, name, name)
+`, name, name, name, name, name, name, name)
+}
+
+func runConfigureService(args []string) {
+	fs := flag.NewFlagSet("configure-service", flag.ExitOnError)
+	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "configure-service: unexpected arguments")
+		os.Exit(2)
+	}
+	home, err := os.UserHomeDir()
+	if err == nil {
+		var executable string
+		executable, err = os.Executable()
+		if err == nil {
+			err = install.ConfigureService(home, executable, os.Stdout)
+		}
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agentmate configure-service:", err)
+		os.Exit(1)
+	}
 }
 
 func runDaemon(args []string) {
