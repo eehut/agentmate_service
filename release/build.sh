@@ -71,7 +71,7 @@ for target in $targets; do
 		cp "$script_dir/INSTALL-$os.md" "$package_dir/README.md"
 		cgo=0
 	fi
-	cp docs/proxy_mode.md "$package_dir/docs/"
+	cp docs/unified_nodes.md "$package_dir/docs/"
 	if [ "$os" = windows ]; then
 		cp install.ps1 "$package_dir/"
 	else

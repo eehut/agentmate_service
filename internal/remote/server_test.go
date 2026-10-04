@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"agentmate/internal/codexusage"
-	"agentmate/internal/device"
 	"agentmate/internal/service"
 )
 
@@ -42,74 +41,30 @@ func call(t *testing.T, h http.Handler, path, token string, input any) *httptest
 func TestRegistrationCredentialsAndDuplicateInstances(t *testing.T) {
 	s, access, _ := testRelay(t)
 	h := s.Handler()
-	input := Registration{Protocol: Protocol, ProxyID: RandomID(), Generation: RandomID(), Name: "Laptop"}
-	if w := call(t, h, "/v1/proxy/register", "bad", input); w.Code != 401 {
+	input := Registration{Protocol: Protocol, NodeID: RandomID(), Generation: RandomID(), Name: "Laptop"}
+	if w := call(t, h, "/v2/subscriptions/register", "bad", input); w.Code != 401 {
 		t.Fatalf("bad credentials %d", w.Code)
 	}
-	w := call(t, h, "/v1/proxy/register", access.Token, input)
+	w := call(t, h, "/v2/subscriptions/register", access.Token, input)
 	if w.Code != 201 {
 		t.Fatalf("register %d %s", w.Code, w.Body.String())
 	}
 	var registered Registered
 	_ = json.Unmarshal(w.Body.Bytes(), &registered)
-	if w := call(t, h, "/v1/proxy/register", access.Token, input); w.Code != 409 {
+	if w := call(t, h, "/v2/subscriptions/register", access.Token, input); w.Code != 409 {
 		t.Fatalf("duplicate %d", w.Code)
 	}
-	if w := call(t, h, "/v1/proxy/report", access.Token, Report{Generation: input.Generation}); w.Code != 401 {
+	if w := call(t, h, "/v2/subscriptions/report", access.Token, Report{Generation: input.Generation}); w.Code != 401 {
 		t.Fatalf("bootstrap token accepted for report: %d", w.Code)
 	}
-	if w := call(t, h, "/v1/proxy/unregister", registered.Lease, struct{}{}); w.Code != 204 {
+	if w := call(t, h, "/v2/subscriptions/unregister", registered.Lease, struct{}{}); w.Code != 204 {
 		t.Fatalf("unregister %d", w.Code)
 	}
-	if w := call(t, h, "/v1/proxy/report", registered.Lease, Report{Generation: input.Generation}); w.Code != 401 {
+	if w := call(t, h, "/v2/subscriptions/report", registered.Lease, Report{Generation: input.Generation}); w.Code != 401 {
 		t.Fatalf("old lease %d", w.Code)
 	}
 	if w := call(t, h, "/v1/events", access.Token, struct{}{}); w.Code != 404 {
 		t.Fatalf("exposed hook route %d", w.Code)
-	}
-}
-func TestCommandSelectionGenerationAndCompletion(t *testing.T) {
-	s, _, _ := testRelay(t)
-	id := RandomID()
-	gen := RandomID()
-	deviceID := strings.Repeat("a", 32)
-	stream := make(chan Envelope, 4)
-	rec := &record{status: ProxyStatus{ProxyID: id, Active: false, Generation: gen, LastSeen: time.Now(), Devices: []device.Status{{DeviceID: deviceID, State: "online"}}}, lease: RandomID(), stream: stream}
-	s.records[id] = rec
-	s.leases[rec.lease] = rec
-	if _, err := s.Queue(id, deviceID, "settings", "rotation", 90); err == nil {
-		t.Fatal("standby accepted command")
-	}
-	rec.status.Active = true
-	op, err := s.Queue(id, deviceID, "settings", "rotation", 90)
-	if err != nil {
-		t.Fatal(err)
-	}
-	message := <-stream
-	if message.Command.Generation != gen {
-		t.Fatal("missing generation")
-	}
-	if w := call(t, s.Handler(), "/v1/proxy/results", rec.lease, Operation{ID: op.ID, State: "succeeded"}); w.Code != 204 {
-		t.Fatal(w.Code)
-	}
-	completed, _ := s.Operation(op.ID)
-	if completed.State != "succeeded" {
-		t.Fatal(completed)
-	}
-	next, err := s.Queue(id, deviceID, "show_info", "", 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	<-stream
-	_ = call(t, s.Handler(), "/v1/proxy/report", rec.lease, Report{Active: false, Generation: RandomID()})
-	canceled, _ := s.Operation(next.ID)
-	if canceled.State != "failed" {
-		t.Fatal(canceled)
-	}
-	rec.status.LastSeen = time.Now().Add(-time.Minute)
-	s.expire()
-	if s.List()[0].Online {
-		t.Fatal("expired proxy online")
 	}
 }
 func TestTLSCertificatePinAndPersistence(t *testing.T) {
@@ -145,28 +100,12 @@ func TestTLSCertificatePinAndPersistence(t *testing.T) {
 	s.Run(ctx)
 }
 
-func TestExpiredOperationCannotSucceedBeforeExpirySweep(t *testing.T) {
-	s, _, _ := testRelay(t)
-	rec := &record{status: ProxyStatus{ProxyID: RandomID(), Active: true, Generation: RandomID(), LastSeen: time.Now()}, lease: RandomID()}
-	s.records[rec.status.ProxyID] = rec
-	s.leases[rec.lease] = rec
-	id := RandomID()
-	s.operations[id] = &operation{Operation: Operation{ID: id, ProxyID: rec.status.ProxyID, State: "queued"}, generation: rec.status.Generation, expires: time.Now().Add(-time.Second)}
-	if w := call(t, s.Handler(), "/v1/proxy/results", rec.lease, Operation{ID: id, State: "succeeded"}); w.Code != 204 {
-		t.Fatal(w.Code)
-	}
-	op, _ := s.Operation(id)
-	if op.State != "failed" || op.Error != "operation timed out" {
-		t.Fatalf("expired operation %+v", op)
-	}
-}
-
 func TestSlowStreamDisconnectDoesNotBlockOtherSubscribers(t *testing.T) {
 	s, _, _ := testRelay(t)
-	slow := &record{lease: RandomID(), stream: make(chan Envelope, 1), status: ProxyStatus{ProxyID: RandomID(), Online: true}}
-	fast := &record{lease: RandomID(), stream: make(chan Envelope, 3), status: ProxyStatus{ProxyID: RandomID(), Online: true}}
-	s.records[slow.status.ProxyID] = slow
-	s.records[fast.status.ProxyID] = fast
+	slow := &record{lease: RandomID(), stream: make(chan Envelope, 1), status: ClientStatus{NodeID: RandomID(), Online: true}}
+	fast := &record{lease: RandomID(), stream: make(chan Envelope, 3), status: ClientStatus{NodeID: RandomID(), Online: true}}
+	s.records[slow.status.NodeID] = slow
+	s.records[fast.status.NodeID] = fast
 	s.leases[slow.lease] = slow
 	s.leases[fast.lease] = fast
 	s.publish(Envelope{Kind: "snapshot"})
@@ -181,5 +120,18 @@ func TestSlowStreamDisconnectDoesNotBlockOtherSubscribers(t *testing.T) {
 	}
 	if len(s.history) != 2 || s.authenticate(httptest.NewRequest("GET", "/", nil)) != nil {
 		t.Fatal("invalid history or authentication")
+	}
+}
+
+func TestProtocolMismatchAndNoRemoteDeviceWrites(t *testing.T) {
+	s, access, _ := testRelay(t)
+	input := Registration{Protocol: 1, NodeID: RandomID(), Generation: RandomID(), Name: "old"}
+	if w := call(t, s.Handler(), "/v2/subscriptions/register", access.Token, input); w.Code != 426 {
+		t.Fatalf("old protocol: %d", w.Code)
+	}
+	for _, path := range []string{"/v1/proxy/register", "/v2/subscriptions/results", "/v1/proxies/test/devices/test/settings"} {
+		if w := call(t, s.Handler(), path, access.Token, map[string]any{}); w.Code != 404 {
+			t.Fatalf("obsolete write %s: %d", path, w.Code)
+		}
 	}
 }

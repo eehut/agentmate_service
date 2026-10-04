@@ -18,6 +18,8 @@ import (
 // Go 的 map 本身不是并发安全的，多个 goroutine 同时读写会 panic。
 type Manager struct {
 	mu          sync.RWMutex // RLock 允许多个读者；Lock 独占，用于修改。
+	nodeID      string
+	nextSession uint32
 	sessions    map[string]model.Session
 	timeout     time.Duration
 	logger      *slog.Logger
@@ -102,7 +104,11 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	defer m.mu.Unlock()          // 无论下面从哪一行 return，锁都会被释放。
 	s, exists := m.sessions[key] // map 读取返回 (值, 是否存在)。不存在时 s 是 Session 的零值。
 	if !exists {
-		s = model.Session{Provider: event.Provider, SessionID: event.SessionID, FirstSeenAt: now, State: model.StateInitializing}
+		if m.nextSession == ^uint32(0) {
+			return model.Session{}, fmt.Errorf("session short-name capacity reached")
+		}
+		m.nextSession++
+		s = model.Session{SourceID: m.nodeID, HostLabel: "LOCAL", SessionShortName: fmt.Sprintf("S%d", m.nextSession), Provider: event.Provider, SessionID: event.SessionID, FirstSeenAt: now, State: model.StateInitializing}
 	}
 	if s.State == model.StateEnded && event.Event != model.EventStarted {
 		m.logger.Debug("session event ignored", append(sessionAttrs(s), "event", event.Event, "reason", "session_ended")...)
@@ -424,5 +430,16 @@ func stateForEvent(event string) string {
 		return model.StateEnded
 	default:
 		return model.StateOffline
+	}
+}
+
+// SetNodeID binds locally collected sessions to the durable node identity.
+func (m *Manager) SetNodeID(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nodeID = id
+	for key, s := range m.sessions {
+		s.SourceID = id
+		m.sessions[key] = s
 	}
 }

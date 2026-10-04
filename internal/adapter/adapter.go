@@ -2,8 +2,10 @@
 package adapter
 
 import (
+	"agentmate/internal/commandline"
 	"fmt"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"agentmate/internal/model"
@@ -181,9 +183,15 @@ func mapCommonEvent(name string, p Payload) (model.AgentEvent, bool) {
 
 func hookConfig(executable, name string, events map[string]bool) map[string]any {
 	command := fmt.Sprintf("%s hook --provider %s", shellQuote(executable), name)
+	if runtime.GOOS == "windows" {
+		command = commandline.Invoke(executable, "hook", "--provider", name)
+	}
 	hooks := make(map[string]any, len(events))
 	for event, async := range events {
 		entry := map[string]any{"type": "command", "command": command, "timeout": 2}
+		if runtime.GOOS == "windows" && name == "codex" {
+			entry["commandWindows"] = command
+		}
 		if async {
 			entry["async"] = true
 		}

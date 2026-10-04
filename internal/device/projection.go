@@ -48,7 +48,7 @@ func selected(status model.Status, max int) []model.Session {
 		if priorities[a.State] != priorities[b.State] {
 			return priorities[a.State] < priorities[b.State]
 		}
-		return a.Provider+":"+a.SessionID < b.Provider+":"+b.SessionID
+		return sessionIdentity(sessionSource(a), a.Provider, a.SessionID) < sessionIdentity(sessionSource(b), b.Provider, b.SessionID)
 	})
 	if len(sessions) > max {
 		sessions = sessions[:max]
@@ -81,7 +81,14 @@ func sessionPayload(s model.Session) string {
 		}
 	}
 	state := s.State
-	return fmt.Sprintf("%s,%s,%s,%s,%s,%s,%s", deviceProvider, state, task, finished, strconv.FormatUint(uint64(s.TaskSeconds), 10), ctx, projectName(s))
+	host, short := s.HostLabel, s.SessionShortName
+	if host == "" {
+		host = "LOCAL"
+	}
+	if short == "" {
+		short = "S1"
+	}
+	return fmt.Sprintf("%s,%s,%s,%s,%s,%s,%s,%s,%s", deviceProvider, state, task, finished, strconv.FormatUint(uint64(s.TaskSeconds), 10), ctx, projectName(s), host, short)
 }
 func taskSeconds(s model.Session, now time.Time) uint32 {
 	seconds := uint64(s.TaskSeconds)

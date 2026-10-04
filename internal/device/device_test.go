@@ -47,8 +47,8 @@ func TestATCommandAndHandshake(t *testing.T) {
 	deviceID := strings.Repeat("2", 32)
 	p := &fakePort{answer: func(command string) string {
 		if strings.HasPrefix(command, "AT+HELLO=") {
-			nonce := strings.TrimPrefix(command, "AT+HELLO=1,")
-			return "+HELLO:1,agentmate," + nonce + "," + deviceID + ",agentmate_esp32c3,v1.0,8,4,NORMAL\r\nOK\r\n"
+			nonce := strings.TrimPrefix(command, "AT+HELLO=2,")
+			return "+HELLO:2,agentmate," + nonce + "," + deviceID + ",agentmate_esp32c3,v1.0,8,4,NORMAL\r\nOK\r\n"
 		}
 		return "+ERR:CAPACITY\r\nERROR\r\n"
 	}}
@@ -69,16 +69,16 @@ func TestRejectsNonAgentMateAndMalformedList(t *testing.T) {
 	nonce := strings.Repeat("1", 32)
 	id := strings.Repeat("2", 32)
 	bad := []string{
-		"+HELLO:1,other," + nonce + "," + id + ",device,v1.0,8,4,NORMAL",
-		"+HELLO:1,agentmate," + strings.Repeat("9", 32) + "," + id + ",device,v1.0,8,4,NORMAL",
-		"+HELLO:1,agentmate," + nonce + "," + id + ",device,v1.0,8,4,UNKNOWN",
+		"+HELLO:2,other," + nonce + "," + id + ",device,v1.0,8,4,NORMAL",
+		"+HELLO:2,agentmate," + strings.Repeat("9", 32) + "," + id + ",device,v1.0,8,4,NORMAL",
+		"+HELLO:2,agentmate," + nonce + "," + id + ",device,v1.0,8,4,UNKNOWN",
 	}
 	for _, line := range bad {
 		if _, err := parseHello([]string{line}, nonce); err == nil {
 			t.Fatalf("accepted malformed HELLO: %s", line)
 		}
 	}
-	h, err := parseHello([]string{"+HELLO:1,agentmate," + nonce + "," + id + ",device,v1.0,8,4,FACTORY"}, nonce)
+	h, err := parseHello([]string{"+HELLO:2,agentmate," + nonce + "," + id + ",device,v1.0,8,4,FACTORY"}, nonce)
 	if err != nil || h.Mode != "FACTORY" {
 		t.Fatalf("factory HELLO: %+v %v", h, err)
 	}
@@ -92,8 +92,8 @@ func TestRejectsNonAgentMateAndMalformedList(t *testing.T) {
 
 func TestHandshakeIgnoresFactoryEchoAndLogs(t *testing.T) {
 	p := &fakePort{answer: func(command string) string {
-		nonce := strings.TrimPrefix(command, "AT+HELLO=1,")
-		return command + "\r\n\r\n+LOG:1,INFO,agentmate,hello\r\n+HELLO:1,agentmate," + nonce + "," + strings.Repeat("2", 32) + ",agentmate_esp32c3,v1.0,8,4,FACTORY\r\nOK\r\n"
+		nonce := strings.TrimPrefix(command, "AT+HELLO=2,")
+		return command + "\r\n\r\n+LOG:1,INFO,agentmate,hello\r\n+HELLO:2,agentmate," + nonce + "," + strings.Repeat("2", 32) + ",agentmate_esp32c3,v1.0,8,4,FACTORY\r\nOK\r\n"
 	}}
 	h, err := (&atClient{port: p}).handshake()
 	if err != nil || h.Mode != "FACTORY" {
@@ -108,8 +108,8 @@ func TestProbeRetriesAfterStaleSerialInput(t *testing.T) {
 		if attempts == 1 {
 			return "+ERR:UNKNOWN_COMMAND\r\nERROR\r\n"
 		}
-		nonce := strings.TrimPrefix(command, "AT+HELLO=1,")
-		return "+HELLO:1,agentmate," + nonce + "," + strings.Repeat("2", 32) + ",agentmate_esp32c3,v1.0,8,4,NORMAL\r\nOK\r\n"
+		nonce := strings.TrimPrefix(command, "AT+HELLO=2,")
+		return "+HELLO:2,agentmate," + nonce + "," + strings.Repeat("2", 32) + ",agentmate_esp32c3,v1.0,8,4,NORMAL\r\nOK\r\n"
 	}}
 	h, err := (&atClient{port: p}).probe()
 	if err != nil || h.Mode != "NORMAL" || attempts != 2 {
@@ -119,7 +119,7 @@ func TestProbeRetriesAfterStaleSerialInput(t *testing.T) {
 
 func TestReportedDefaultCapacities(t *testing.T) {
 	nonce := strings.Repeat("a", 32)
-	response := "+HELLO:1,agentmate," + nonce + "," + strings.Repeat("b", 32) + ",AGM-C3,v1.1,8,4,NORMAL"
+	response := "+HELLO:2,agentmate," + nonce + "," + strings.Repeat("b", 32) + ",AGM-C3,v1.1,8,4,NORMAL"
 	h, err := parseHello([]string{response}, nonce)
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +145,7 @@ func TestProjectionAndCapacity(t *testing.T) {
 	s := model.Session{Provider: "codex", SessionID: "a", State: "working", TaskRunningAt: now.Add(-15 * time.Second)}
 	p := projected{key: "s1", revision: 2, payload: sessionPayload(s), session: s}
 	got := sessionCommand(strings.Repeat("a", 32), p, now)
-	if !strings.HasSuffix(got, ",15,,,,,") {
+	if !strings.HasSuffix(got, ",15,,,,,,LOCAL,S1") {
 		t.Fatalf("Codex context fields: %q", got)
 	}
 	s.Provider = "claude"
@@ -153,7 +153,7 @@ func TestProjectionAndCapacity(t *testing.T) {
 	p.payload = sessionPayload(s)
 	p.session = s
 	got = sessionCommand(strings.Repeat("a", 32), p, now)
-	if !strings.HasSuffix(got, ",15,?,?,?,?,") {
+	if !strings.HasSuffix(got, ",15,?,?,?,?,,LOCAL,S1") {
 		t.Fatalf("Claude unknown context: %q", got)
 	}
 	status := model.Status{Sessions: []model.Session{{Provider: "codex", SessionID: "z", State: "ready"}, {Provider: "claude", SessionID: "p", State: "permission_required"}, {Provider: "codex", SessionID: "x", State: "ended"}}}

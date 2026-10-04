@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 )
 
@@ -43,6 +44,16 @@ func Write(path string, value any) error {
 }
 
 func WriteBytes(path string, data []byte) error {
+	return writeBytes(path, data, 0600)
+}
+
+// WriteExecutable publishes an executable atomically, without changing the
+// permissions of the currently installed binary before replacement succeeds.
+func WriteExecutable(path string, data []byte) error {
+	return writeBytes(path, data, 0755)
+}
+
+func writeBytes(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -54,9 +65,14 @@ func WriteBytes(path string, data []byte) error {
 	if err := Protect(dir, true); err != nil {
 		return err
 	}
-	if _, err := os.Lstat(path); err == nil {
-		if err := Check(path); err != nil {
-			return err
+	if existing, err := os.Lstat(path); err == nil {
+		if !existing.Mode().IsRegular() {
+			return fmt.Errorf("destination must be a regular file")
+		}
+		if mode == 0600 || runtime.GOOS == "windows" {
+			if err := Check(path); err != nil {
+				return err
+			}
 		}
 		old, err := os.ReadFile(path)
 		if err != nil {
@@ -79,6 +95,12 @@ func WriteBytes(path string, data []byte) error {
 		f.Close()
 		return err
 	}
+	if runtime.GOOS != "windows" {
+		if err := f.Chmod(mode); err != nil {
+			f.Close()
+			return err
+		}
+	}
 	if _, err := f.Write(data); err != nil {
 		f.Close()
 		return err
@@ -90,7 +112,7 @@ func WriteBytes(path string, data []byte) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(temporary, path); err != nil {
+	if err := replaceFile(temporary, path); err != nil {
 		return fmt.Errorf("replace configuration: %w", err)
 	}
 	return nil
@@ -109,4 +131,20 @@ func writeNew(path string, data []byte) error {
 		return err
 	}
 	return f.Sync()
+}
+
+func WriteLogDirectory(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	if err := Protect(dir, true); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return Check(path)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }

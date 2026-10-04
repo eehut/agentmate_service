@@ -472,3 +472,22 @@ func TestSessionLifecycleLogsAndIgnoredEventDebug(t *testing.T) {
 		t.Fatalf("missing ignored-event debug log: %s", out)
 	}
 }
+
+func TestSessionShortNamesStableAcrossProviders(t *testing.T) {
+	m := NewManager(time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	a, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "same", Event: model.EventStarted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := m.Apply(model.AgentEvent{Provider: "claude", SessionID: "same", Event: model.EventStarted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "same", Event: model.EventWorking})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.HostLabel != "LOCAL" || a.SessionShortName != "S1" || b.SessionShortName != "S2" || again.SessionShortName != a.SessionShortName {
+		t.Fatal(a, b, again)
+	}
+}

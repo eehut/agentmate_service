@@ -40,7 +40,7 @@ func TestProjectNameEncoding(t *testing.T) {
 	s := model.Session{Provider: "codex", State: model.StateWorking, CWD: "/tmp/" + strings.Repeat("智", 30)}
 	cmd := sessionCommand(strings.Repeat("a", 32), projected{key: "s1", revision: 1, payload: sessionPayload(s), session: s}, time.Now())
 	fields := strings.Split(strings.TrimPrefix(cmd, "AT+SESSION="), ",")
-	if len(fields) != 13 || fields[12] != encoded || len(cmd)+2 > maxATLineBytes {
+	if len(fields) != 15 || fields[12] != encoded || len(cmd)+2 > maxATLineBytes {
 		t.Fatalf("SESSION fields or size: %v", fields)
 	}
 	p := &fakePort{answer: func(string) string { return "OK\r\n" }}
@@ -66,7 +66,7 @@ func TestDirectoryChangeIncrementsRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := c.desiredSessions()[key]
-	if next.revision != 2 || !strings.HasSuffix(next.payload, ",second") {
+	if next.revision != 2 || !strings.Contains(next.payload, ",second,LOCAL,S1") {
 		t.Fatalf("directory update: %+v", next)
 	}
 }
@@ -273,7 +273,7 @@ func TestHardwareProtocolOneUI(t *testing.T) {
 			t.Fatalf("GET: %v %v", lines, err)
 		}
 		fields := strings.Split(strings.TrimPrefix(lines[0], "+SESSION:"), ",")
-		if len(fields) != 13 || fields[4] != model.StateWorking || fields[12] != projectName(p.session) {
+		if len(fields) != 15 || fields[4] != model.StateWorking || fields[12] != projectName(p.session) || fields[13] != p.session.HostLabel || fields[14] != p.session.SessionShortName {
 			t.Fatalf("device project/state: %v", fields)
 		}
 	}
@@ -314,5 +314,5 @@ func TestHardwareProtocolOneUI(t *testing.T) {
 	if err := c.initialize(); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("protocol 1 UI integration passed: firmware=%s sessions=%d offset=%d", h.Firmware, len(c.desired), c.lastOffset)
+	t.Logf("protocol 2 UI integration passed: firmware=%s sessions=%d offset=%d", h.Firmware, len(c.desired), c.lastOffset)
 }

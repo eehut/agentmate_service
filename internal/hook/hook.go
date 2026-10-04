@@ -4,6 +4,8 @@
 package hook
 
 import (
+	"agentmate/internal/nodeconfig"
+	"agentmate/internal/securestore"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -13,8 +15,8 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -132,7 +134,7 @@ func RunStatusLine(endpoint, original string, input io.Reader, output, errOut io
 		cancel()
 	}
 	if original != "" {
-		command := exec.Command("sh", "-c", original)
+		command := originalCommand(original)
 		command.Stdin = bytes.NewReader(data)
 		command.Stdout = output
 		command.Stderr = errOut
@@ -162,6 +164,16 @@ func clientForEndpoint(endpoint string) (*http.Client, string, error) {
 func EndpointFromEnv() string {
 	if v := os.Getenv("AGENTMATE_ENDPOINT"); v != "" {
 		return v
+	}
+	if runtime.GOOS == "windows" {
+		address := nodeconfig.DefaultHookListen
+		if home, err := os.UserHomeDir(); err == nil {
+			var config nodeconfig.Config
+			if securestore.Read(nodeconfig.DefaultPath(home), &config) == nil && nodeconfig.LoopbackAddress(config.HookListen) == nil {
+				address = config.HookListen
+			}
+		}
+		return "http://" + address + "/v1/events"
 	}
 	path, err := ipc.DefaultSocketPath()
 	if err != nil {

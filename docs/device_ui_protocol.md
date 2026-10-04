@@ -1,12 +1,20 @@
+# 协议 2 主机与会话标识
+
+服务与固件必须同时升级。HELLO 请求及响应的协议版本为 2。AT+SESSION 的原 13 个字段后追加 host_label、session_short_name，共 15 个字段；GET 查询同样返回 15 个字段。
+
+host_label 为 LOCAL 或用户配置的 3–8 位大写字母、数字、下划线。session_short_name 为 S 加 1–4294967295 的无前导零十进制编号。传输 key 保持全局唯一，显示短名按来源独立编号。主机名变更递增 session revision，不改变传输 key；来源节点重启通过 source_epoch 隔离旧事件与投影。
+
+设备 session 标题为 LOCAL*S1 / WSL*S1，保留 provider 图标。设备容量和其他字段规则如下。
+
 # 一期设备 UI 的服务端适配
 
 ## 范围与字段
 
-服务端与 ESP32 固件共同使用协议主版本 **1**。之前版本未发布，不协商旧字段，也不按固件版本降级任务状态。产测模式只识别并提示用户切换 NORMAL。
+服务端与 ESP32 固件共同使用协议主版本 **2**。不协商旧字段，也不按固件版本降级任务状态。产测模式只识别并提示用户切换 NORMAL。
 
 | 指令 | 字段顺序 |
 | --- | --- |
-| SESSION | epoch, key, rev, provider, state, last_task, finished_at, task_seconds, ctx_used, ctx_window, ctx_pct_bp, ctx_updated_at, project_name |
+| SESSION | epoch, key, rev, provider, state, last_task, finished_at, task_seconds, ctx_used, ctx_window, ctx_pct_bp, ctx_updated_at, project_name, host_label, session_short_name |
 | TIME | unix_ms, utc_offset_minutes |
 | USAGE | epoch, provider, metric_key, window_key, used_bp, reset_at, window_seconds, updated_at, reset_utc_offset_minutes |
 
@@ -69,7 +77,9 @@ AGENTMATE_TEST_PORT=/dev/cu.usbserial-10 go test ./internal/httpapi -run TestHar
 
 自动测试覆盖中文／特殊字符编码、UTF-8 截断、目录 revision、AT 行长度、未来重置夏令时、未知百分比、时区重载与刷新、严格 TIME 响应、信息页排队／校验／同源限制。
 
-已在 ESP32-C3 的 NORMAL 模式验证新 SESSION 的 GET 往返、TIME 偏移、primary／secondary 用量（含未知百分比）、信息页显示／关闭、重新握手后的完整同步。HTTP 实机测试运行真实设备管理循环，验证发现、初始化、信息页入队／执行和心跳；不会安装 hook 或更改用户配置。
+以下实机记录对应此前的协议/UI 改动。本次协议 2 的主机标识扩展已通过自动测试与构建，尚未烧录验证。
+
+此前已在 ESP32-C3 的 NORMAL 模式验证 SESSION 的 GET 往返、TIME 偏移、primary／secondary 用量（含未知百分比）、信息页显示／关闭、重新握手后的完整同步。HTTP 实机测试运行真实设备管理循环，验证发现、初始化、信息页入队／执行和心跳；不会安装 hook 或更改用户配置。
 
 亮度百分比更新已通过全部 Go 测试、设备与 HTTP 包竞态检查，以及固件主机 sanitizer 测试。实机验证 0／1／25／50／75／99／100 设置回读，-1／101／255 拒绝，升级读取既有 NVS，37% 背光／19% 灯环的设备重启保存；安装后的服务端 HTTP 设置与面板百分比显示也已检查。最终恢复测试前的显示百分比。
 

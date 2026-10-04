@@ -4,13 +4,13 @@
 
 | 系统 | 架构 | 包名格式 | 安装说明 | 安装模式 |
 | --- | --- | --- | --- | --- |
-| macOS | arm64（Apple Silicon）、amd64（Intel） | `agentmate-v<版本>-darwin-<架构>.tar.gz` | [macOS](INSTALL-macOS.md) | daemon 或 proxy |
-| Linux | amd64（x86_64）、arm64（aarch64） | `agentmate-v<版本>-linux-<架构>.tar.gz` | [Linux](INSTALL-linux.md) | daemon 或 proxy |
-| Windows | amd64（x64）、arm64（ARM64） | `agentmate-v<版本>-windows-<架构>.zip` | [Windows](INSTALL-windows.md) | **仅 proxy（代理模式）** |
+| macOS | arm64（Apple Silicon）、amd64（Intel） | `agentmate-v<版本>-darwin-<架构>.tar.gz` | [macOS](INSTALL-macOS.md) | 统一 daemon |
+| Linux | amd64（x86_64）、arm64（aarch64） | `agentmate-v<版本>-linux-<架构>.tar.gz` | [Linux](INSTALL-linux.md) | 统一 daemon |
+| Windows | amd64（x64）、arm64（ARM64） | `agentmate-v<版本>-windows-<架构>.zip` | [Windows](INSTALL-windows.md) | 统一 daemon |
 
-**Windows 只支持安装为代理模式。** 需要收集 Codex／Claude Code hooks 时，请在 WSL、macOS 或 Linux 安装 daemon，再用 Windows 代理连接。
+所有平台均运行统一服务。Windows 可以订阅 WSL 与远程来源，同时保留本地 hooks 接口和 COM 口设备管理。
 
-每份发布包包含可执行文件、对应安装脚本、该平台的 `README.md`、`BUILDINFO.txt` 和 `docs/proxy_mode.md`。解压后无需安装 Go 即可运行。生成的压缩包和校验文件仅保存在本地，不纳入 Git。
+每份发布包包含可执行文件、对应安装脚本、该平台的 `README.md`、`BUILDINFO.txt` 和 `docs/unified_nodes.md`。解压后无需安装 Go 即可运行。生成的压缩包和校验文件仅保存在本地，不纳入 Git。
 
 ## 构建
 

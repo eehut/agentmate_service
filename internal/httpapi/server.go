@@ -12,14 +12,15 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"agentmate/internal/codexusage"
 	"agentmate/internal/device"
 	"agentmate/internal/model"
-	"agentmate/internal/proxy"
 	"agentmate/internal/remote"
 	"agentmate/internal/service"
+	"agentmate/internal/sources"
 	"agentmate/internal/version"
 )
 
@@ -43,8 +44,9 @@ type Server struct {
 	usage        interface{ Snapshot() codexusage.Snapshot }
 	statusSource interface{ Snapshot() model.Status }
 	relay        *remote.Server
-	proxy        *proxy.Manager
+	sources      *sources.Manager
 	devices      deviceController
+	sourceWrites sync.Mutex
 }
 
 // New 注册路由并返回 http.Handler。
@@ -78,15 +80,15 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("/v1/context-usage", s.contextUsage)
 	}
 	mux.HandleFunc("GET /v1/runtime", s.runtime)
-	if s.proxy != nil {
-		mux.HandleFunc("GET /v1/proxy-config", s.proxyConfig)
-		mux.HandleFunc("PUT /v1/proxy-config", s.proxyConfig)
-		mux.HandleFunc("POST /v1/proxy-selection", s.proxySelection)
+	if s.sources != nil {
+		mux.HandleFunc("GET /v1/sources", s.sourceList)
+		mux.HandleFunc("POST /v1/sources", s.sourceList)
+		mux.HandleFunc("PATCH /v1/sources/{id}", s.sourceAction)
+		mux.HandleFunc("DELETE /v1/sources/{id}", s.sourceAction)
 	}
+	mux.HandleFunc("GET /v1/clients", s.clients)
 	if s.relay != nil {
-		mux.HandleFunc("POST /v1/proxy-access/export", s.exportAccess)
-		mux.HandleFunc("/v1/proxies/", s.proxyDeviceAction)
-		mux.HandleFunc("GET /v1/device-operations/{id}", s.deviceOperation)
+		mux.HandleFunc("POST /v1/access/export", s.exportAccess)
 	}
 	mux.HandleFunc("/v1/status", s.status)
 	mux.HandleFunc("/v1/codex-usage", s.codexUsage)
@@ -105,16 +107,6 @@ func (s *Server) deviceList(w http.ResponseWriter, r *http.Request) {
 	if s.devices != nil {
 		for _, d := range s.devices.List() {
 			items = append(items, DeviceView{Status: d, ConnectionType: "local", CanConfigure: d.State == "online", ActionPath: "/v1/devices/" + d.DeviceID, Key: d.DeviceID})
-		}
-	}
-	if s.relay != nil {
-		for _, p := range s.relay.List() {
-			for _, d := range p.Devices {
-				if !p.Online {
-					d.State = "offline"
-				}
-				items = append(items, DeviceView{Status: d, ConnectionType: "proxy", ProxyID: p.ProxyID, ProxyName: p.Name, Active: p.Active, CanConfigure: p.Online && p.Active && d.State == "online", ActionPath: "/v1/proxies/" + p.ProxyID + "/devices/" + d.DeviceID, Key: p.ProxyID + ":" + d.DeviceID})
-			}
 		}
 	}
 	writeJSON(w, 200, items)
@@ -266,6 +258,13 @@ func (s *Server) codexUsage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, codexusage.Snapshot{})
 		return
 	}
+	if s.sources != nil {
+		writeJSON(w, 200, struct {
+			codexusage.Snapshot
+			Sources []sources.UsageSnapshot `json:"sources"`
+		}{s.usage.Snapshot(), s.sources.UsageSources()})
+		return
+	}
 	writeJSON(w, http.StatusOK, s.usage.Snapshot())
 }
 
@@ -366,10 +365,19 @@ func NewDaemon(manager *service.Manager, logger *slog.Logger, usage *codexusage.
 	}
 	return s.routes()
 }
-func NewProxy(manager *proxy.Manager, logger *slog.Logger, devices *device.Manager) http.Handler {
-	s := &Server{statusSource: manager, proxy: manager, logger: logger, usage: manager.Usage()}
+func NewUnified(local *service.Manager, manager *sources.Manager, logger *slog.Logger, devices *device.Manager, relay *remote.Server) http.Handler {
+	s := &Server{manager: local, statusSource: manager, sources: manager, logger: logger, usage: manager.Usage(), relay: relay}
 	if devices != nil {
 		s.devices = devices
 	}
 	return s.routes()
+}
+
+// LocalHooks exposes only ingestion on the platform-specific private transport.
+func LocalHooks(manager *service.Manager, logger *slog.Logger) http.Handler {
+	s := &Server{manager: manager, logger: logger}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/events", s.events)
+	mux.HandleFunc("/v1/context-usage", s.contextUsage)
+	return mux
 }

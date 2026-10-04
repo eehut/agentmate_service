@@ -180,7 +180,7 @@ func parseHello(lines []string, serverNonce string) (hello, error) {
 		return hello{}, errors.New("missing HELLO response")
 	}
 	f := strings.Split(strings.TrimPrefix(lines[0], "+HELLO:"), ",")
-	if len(f) != 9 || f[0] != "1" || f[1] != "agentmate" || f[2] != serverNonce || !validHex(f[3], 32) {
+	if len(f) != 9 || f[0] != "2" || f[1] != "agentmate" || f[2] != serverNonce || !validHex(f[3], 32) {
 		return hello{}, errors.New("invalid HELLO identity")
 	}
 	for _, s := range f[4:6] {
@@ -207,7 +207,7 @@ func (c *atClient) handshake() (hello, error) {
 	if err != nil {
 		return hello{}, err
 	}
-	lines, err := c.command("AT+HELLO=1,"+nonce, 2*time.Second)
+	lines, err := c.command("AT+HELLO=2,"+nonce, 2*time.Second)
 	if err != nil {
 		return hello{}, err
 	}
@@ -223,5 +223,9 @@ func (c *atClient) probe() (hello, error) {
 	if resetErr := c.port.ResetInputBuffer(); resetErr != nil {
 		return hello{}, fmt.Errorf("reset serial input after HELLO failure: %w", resetErr)
 	}
-	return c.handshake()
+	h, err = c.handshake()
+	if err != nil {
+		return hello{}, fmt.Errorf("handshake requires device protocol 2: %w", err)
+	}
+	return h, nil
 }

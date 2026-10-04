@@ -44,7 +44,7 @@ func LoadAccess(path string) (Access, tls.Certificate, error) {
 			return access, tls.Certificate{}, e
 		}
 		now := time.Now()
-		template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "AgentMate proxy endpoint"}, NotBefore: now.Add(-time.Minute), NotAfter: now.AddDate(5, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+		template := &x509.Certificate{SerialNumber: serial, Subject: pkix.Name{CommonName: "AgentMate node endpoint"}, NotBefore: now.Add(-time.Minute), NotAfter: now.AddDate(5, 0, 0), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 		der, e := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 		if e != nil {
 			return access, tls.Certificate{}, e
@@ -57,14 +57,14 @@ func LoadAccess(path string) (Access, tls.Certificate, error) {
 		err = securestore.Write(path, access)
 	}
 	if err != nil {
-		return access, tls.Certificate{}, fmt.Errorf("load proxy access: %w", err)
+		return access, tls.Certificate{}, fmt.Errorf("load node access: %w", err)
 	}
 	if len(access.ServerID) != 64 || len(access.Token) != 64 {
-		return access, tls.Certificate{}, fmt.Errorf("invalid proxy access configuration")
+		return access, tls.Certificate{}, fmt.Errorf("invalid node access configuration")
 	}
 	cert, err := tls.X509KeyPair([]byte(access.Certificate), []byte(access.PrivateKey))
 	if err != nil {
-		return access, cert, fmt.Errorf("load proxy certificate: %w", err)
+		return access, cert, fmt.Errorf("load node certificate: %w", err)
 	}
 	return access, cert, nil
 }

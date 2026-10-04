@@ -1,10 +1,11 @@
-package proxy
+package sources
 
 import (
 	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -16,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"agentmate/internal/model"
 	"agentmate/internal/remote"
 )
 
@@ -44,7 +46,21 @@ func (m *Manager) connect(ctx context.Context, c *connection) {
 		if err != nil {
 			message = err.Error()
 		}
-		m.setState(c, "offline", message)
+		state := "offline"
+		var status *requestError
+		if errors.As(err, &status) {
+			switch status.Code {
+			case 401, 403:
+				state = "authentication_failed"
+			case 404, 426:
+				state = "version_mismatch"
+				message = "Remote protocol 2 required; upgrade all nodes"
+			case 409:
+				state = "error"
+				message = "Duplicate source or node instance already connected"
+			}
+		}
+		m.setState(c, state, message)
 		if time.Since(started) > 30*time.Second {
 			delay = time.Second
 		}
@@ -81,7 +97,7 @@ func post(ctx context.Context, client *http.Client, base, path, token string, va
 	}
 	defer response.Body.Close()
 	if response.StatusCode >= 300 {
-		return fmt.Errorf("server returned HTTP %d", response.StatusCode)
+		return &requestError{Code: response.StatusCode}
 	}
 	if result != nil {
 		return json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(result)
@@ -95,16 +111,21 @@ func (m *Manager) session(parent context.Context, c *connection, client *http.Cl
 	report := m.report(c)
 	m.mu.Lock()
 	name := m.config.Name
-	proxyID := m.config.ProxyID
+	nodeID := m.config.NodeID
 	m.mu.Unlock()
-	registration := remote.Registration{Protocol: remote.Protocol, ProxyID: proxyID, Name: name, Active: report.Active, Generation: report.Generation}
+	registration := remote.Registration{Protocol: remote.Protocol, NodeID: nodeID, Name: name, Active: report.Active, Generation: report.Generation}
 	var registered remote.Registered
-	if err := post(ctx, client, c.config.URL, "/v1/proxy/register", c.config.Token, registration, &registered); err != nil {
+	if err := post(ctx, client, c.config.URL, "/v2/subscriptions/register", c.config.Token, registration, &registered); err != nil {
 		return err
 	}
-	if registered.Protocol != remote.Protocol || len(registered.Lease) != 64 || len(registered.ServerID) != 64 {
+	if registered.Protocol != remote.Protocol || len(registered.Lease) != 64 || len(registered.NodeID) != 64 {
 		return fmt.Errorf("unsupported registration response")
 	}
+	defer func() {
+		cleanup, cancelCleanup := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelCleanup()
+		_ = post(cleanup, client, c.config.URL, "/v2/subscriptions/unregister", registered.Lease, struct{}{}, nil)
+	}()
 	// Only reconnects within this process may resume. New processes and source
 	// switches always begin with a fresh snapshot, never historical alerts.
 	lastID := ""
@@ -115,23 +136,28 @@ func (m *Manager) session(parent context.Context, c *connection, client *http.Cl
 		c.lastID = ""
 		c.seen = map[string]time.Time{}
 		c.snapshot = nil
-		if m.config.Selected == c.config.ID {
-			m.source.apply(nil, c.config.ID+":"+registered.Epoch+":"+m.generation)
+		c.projected.apply(nil, registered.NodeID+":"+registered.Epoch)
+		c.start = time.Now()
+	}
+	for _, other := range m.connections {
+		if other != c && other.serverID == registered.NodeID {
+			m.mu.Unlock()
+			return fmt.Errorf("duplicate source node")
 		}
+	}
+	if registered.NodeID == m.config.NodeID {
+		m.mu.Unlock()
+		return fmt.Errorf("cannot subscribe to the local node")
 	}
 	c.epoch = registered.Epoch
 	c.lease = registered.Lease
-	c.serverID = registered.ServerID
+	c.serverID = registered.NodeID
 	m.mu.Unlock()
-	defer func() {
-		cleanup, cancelCleanup := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancelCleanup()
-		_ = post(cleanup, client, c.config.URL, "/v1/proxy/unregister", registered.Lease, struct{}{}, nil)
-	}()
-	if err := post(ctx, client, c.config.URL, "/v1/proxy/report", registered.Lease, m.report(c), nil); err != nil {
+
+	if err := post(ctx, client, c.config.URL, "/v2/subscriptions/report", registered.Lease, m.report(c), nil); err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(c.config.URL, "/")+"/v1/proxy/stream", nil)
+	request, err := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(c.config.URL, "/")+"/v2/subscriptions/stream", nil)
 	if err != nil {
 		return err
 	}
@@ -178,12 +204,12 @@ func (m *Manager) session(parent context.Context, c *connection, client *http.Cl
 			case <-ctx.Done():
 				return
 			case <-c.signal:
-				if post(ctx, client, c.config.URL, "/v1/proxy/report", registered.Lease, m.report(c), nil) != nil {
+				if post(ctx, client, c.config.URL, "/v2/subscriptions/report", registered.Lease, m.report(c), nil) != nil {
 					cancel()
 					return
 				}
 			case <-tick.C:
-				if post(ctx, client, c.config.URL, "/v1/proxy/report", registered.Lease, m.report(c), nil) != nil {
+				if post(ctx, client, c.config.URL, "/v2/subscriptions/report", registered.Lease, m.report(c), nil) != nil {
 					cancel()
 					return
 				}
@@ -215,11 +241,7 @@ func (m *Manager) session(parent context.Context, c *connection, client *http.Cl
 				if envelope.Epoch != registered.Epoch {
 					return fmt.Errorf("stream epoch changed")
 				}
-				if envelope.Kind == "command" && envelope.Command != nil {
-					command := *envelope.Command
-					workers.Add(1)
-					go func() { defer workers.Done(); m.execute(ctx, c, client, registered.Lease, command) }()
-				} else {
+				{
 					if envelope.Kind != "snapshot" && envelope.Kind != "alert" {
 						return fmt.Errorf("unsupported stream message")
 					}
@@ -241,6 +263,13 @@ func (m *Manager) session(parent context.Context, c *connection, client *http.Cl
 					}
 					sequence = envelope.Sequence
 					haveSequence = true
+					if envelope.Kind == "snapshot" && envelope.Snapshot != nil {
+						for _, session := range envelope.Snapshot.Sessions {
+							if !model.ValidSessionShortName(session.SessionShortName) {
+								return fmt.Errorf("invalid remote session short name")
+							}
+						}
+					}
 					m.receive(c, envelope)
 					if id != "" {
 						m.mu.Lock()
@@ -271,51 +300,7 @@ func (m *Manager) session(parent context.Context, c *connection, client *http.Cl
 	}
 	return fmt.Errorf("stream closed")
 }
-func (m *Manager) execute(ctx context.Context, c *connection, client *http.Client, lease string, command remote.Command) {
-	result := remote.Operation{ID: command.ID, State: "failed"}
-	err := m.guard(ctx, c, command)
-	m.mu.Lock()
-	devices := m.devices
-	if _, duplicate := c.seen["command:"+command.ID]; duplicate {
-		m.mu.Unlock()
-		return
-	}
-	c.seen["command:"+command.ID] = time.Now()
-	m.mu.Unlock()
-	if err == nil && devices == nil {
-		err = fmt.Errorf("device manager unavailable")
-	}
-	if err == nil {
-		done, queueErr := devices.Execute(command.DeviceID, command.Kind, command.Setting, command.Value, func() error {
-			err := m.guard(ctx, c, command)
-			if err == nil {
-				go func() {
-					_ = post(ctx, client, c.config.URL, "/v1/proxy/results", lease, remote.Operation{ID: command.ID, State: "applying"}, nil)
-				}()
-			}
-			return err
-		})
-		err = queueErr
-		if err == nil {
-			timer := time.NewTimer(time.Until(command.ExpiresAt))
-			select {
-			case err = <-done:
-			case <-ctx.Done():
-				err = fmt.Errorf("connection closed")
-			case <-timer.C:
-				err = fmt.Errorf("operation timed out")
-			}
-			timer.Stop()
-		}
-	}
-	if err == nil {
-		result.State = "succeeded"
-	} else {
-		result.Error = err.Error()
-	}
-	_ = post(ctx, client, c.config.URL, "/v1/proxy/results", lease, result, nil)
-	select {
-	case c.signal <- struct{}{}:
-	default:
-	}
-}
+
+type requestError struct{ Code int }
+
+func (e *requestError) Error() string { return fmt.Sprintf("remote returned HTTP %d", e.Code) }

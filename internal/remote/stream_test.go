@@ -60,14 +60,14 @@ func TestSSEInitialSnapshotReplayAndWindowFallback(t *testing.T) {
 			h := s.Handler()
 			server := httptest.NewServer(h)
 			defer server.Close()
-			w := call(t, h, "/v1/proxy/register", access.Token, Registration{Protocol: Protocol, ProxyID: RandomID(), Generation: RandomID()})
+			w := call(t, h, "/v2/subscriptions/register", access.Token, Registration{Protocol: Protocol, NodeID: RandomID(), Generation: RandomID()})
 			var registered Registered
 			if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &registered) != nil {
 				t.Fatal("registration failed")
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
-			r, _ := http.NewRequestWithContext(ctx, "GET", server.URL+"/v1/proxy/stream", nil)
+			r, _ := http.NewRequestWithContext(ctx, "GET", server.URL+"/v2/subscriptions/stream", nil)
 			last := strings.ReplaceAll(test.resume, "current", s.epoch)
 			last = strings.ReplaceAll(last, "old", RandomID())
 			r.Header.Set("Authorization", "Bearer "+registered.Lease)
@@ -103,14 +103,14 @@ func TestSSESnapshotAndFollowingMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := call(t, s.Handler(), "/v1/proxy/register", access.Token, Registration{Protocol: Protocol, ProxyID: RandomID(), Generation: RandomID()})
+	w := call(t, s.Handler(), "/v2/subscriptions/register", access.Token, Registration{Protocol: Protocol, NodeID: RandomID(), Generation: RandomID()})
 	var registered Registered
 	_ = json.Unmarshal(w.Body.Bytes(), &registered)
 	server := httptest.NewServer(s.Handler())
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	r, _ := http.NewRequestWithContext(ctx, "GET", server.URL+"/v1/proxy/stream", nil)
+	r, _ := http.NewRequestWithContext(ctx, "GET", server.URL+"/v2/subscriptions/stream", nil)
 	r.Header.Set("Authorization", "Bearer "+registered.Lease)
 	response, err := server.Client().Do(r)
 	if err != nil {

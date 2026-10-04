@@ -74,26 +74,29 @@ type ContextUsage struct {
 // Session 是某个 provider 下一次会话的当前快照。
 type Session struct {
 	// SourceID namespaces remote projection identities; it is not a hook field.
-	SourceID       string        `json:"-"`
-	Provider       string        `json:"provider"`
-	SessionID      string        `json:"session_id"`
-	CWD            string        `json:"cwd,omitempty"`
-	Project        string        `json:"project,omitempty"`
-	Model          string        `json:"model,omitempty"`
-	State          string        `json:"state"`
-	FirstSeenAt    time.Time     `json:"first_seen_at"`
-	LastEventAt    time.Time     `json:"last_event_at"`
-	LastEvent      string        `json:"last_event"`
-	LastSourceHook string        `json:"last_source_hook,omitempty"`
-	LastMessage    string        `json:"last_message,omitempty"`
-	LastTurnID     string        `json:"last_turn_id,omitempty"`
-	LastTask       *TaskResult   `json:"last_task,omitempty"`
-	ContextUsage   *ContextUsage `json:"context_usage,omitempty"`
-	ProcessPID     int           `json:"process_pid,omitempty"`
-	ProcessStart   string        `json:"process_start,omitempty"`
-	TaskSeconds    uint32        `json:"-"`
-	TaskRunningAt  time.Time     `json:"-"`
-	TaskStateAt    time.Time     `json:"-"`
+	SourceID         string        `json:"source_id"`
+	SourceEpoch      string        `json:"source_epoch,omitempty"`
+	HostLabel        string        `json:"host_label"`
+	SessionShortName string        `json:"session_short_name"`
+	Provider         string        `json:"provider"`
+	SessionID        string        `json:"session_id"`
+	CWD              string        `json:"cwd,omitempty"`
+	Project          string        `json:"project,omitempty"`
+	Model            string        `json:"model,omitempty"`
+	State            string        `json:"state"`
+	FirstSeenAt      time.Time     `json:"first_seen_at"`
+	LastEventAt      time.Time     `json:"last_event_at"`
+	LastEvent        string        `json:"last_event"`
+	LastSourceHook   string        `json:"last_source_hook,omitempty"`
+	LastMessage      string        `json:"last_message,omitempty"`
+	LastTurnID       string        `json:"last_turn_id,omitempty"`
+	LastTask         *TaskResult   `json:"last_task,omitempty"`
+	ContextUsage     *ContextUsage `json:"context_usage,omitempty"`
+	ProcessPID       int           `json:"process_pid,omitempty"`
+	ProcessStart     string        `json:"process_start,omitempty"`
+	TaskSeconds      uint32        `json:"-"`
+	TaskRunningAt    time.Time     `json:"-"`
+	TaskStateAt      time.Time     `json:"-"`
 }
 
 // Status 是全部会话的汇总，供 /v1/status 返回。

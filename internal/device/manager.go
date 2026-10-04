@@ -655,7 +655,7 @@ func (c *connection) sendEvent(ch service.Change) {
 func (c *connection) desiredSessions() map[string]projected {
 	result := map[string]projected{}
 	for _, s := range selected(c.mgr.sessions.Snapshot(), c.status.MaxSessions) {
-		identity := sessionIdentity(s.SourceID, s.Provider, s.SessionID)
+		identity := sessionIdentity(sessionSource(s), s.Provider, s.SessionID)
 		key := c.mgr.sessionKey(identity)
 		p := projected{key: key, identity: identity, payload: sessionPayload(s), session: s}
 		if old, ok := c.desired[key]; ok {
@@ -956,4 +956,11 @@ func (m *Manager) Execute(id, kind, setting string, value int, guard func() erro
 		return nil, err
 	}
 	return done, nil
+}
+
+func sessionSource(s model.Session) string {
+	if s.SourceEpoch != "" {
+		return s.SourceID + ":" + s.SourceEpoch
+	}
+	return s.SourceID
 }

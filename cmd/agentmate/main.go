@@ -12,6 +12,9 @@
 package main
 
 import (
+	"agentmate/internal/nodeconfig"
+	"agentmate/internal/securestore"
+	"agentmate/internal/sources"
 	"context"
 	"crypto/tls"
 	"flag"
@@ -21,6 +24,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -61,14 +66,14 @@ func main() {
 		case "statusline":
 			runStatusLine(os.Args[2:])
 			return
+		case "install":
+			runInstall(os.Args[2:])
+			return
 		case "configure-hooks":
 			runConfigureHooks(os.Args[2:])
 			return
 		case "configure-service":
 			runConfigureService(os.Args[2:])
-			return
-		case "proxy":
-			runProxy(os.Args[2:])
 			return
 		case "daemon":
 			runDaemon(os.Args[2:])
@@ -81,60 +86,30 @@ func main() {
 }
 
 func printUsage(output *os.File) {
-	name := os.Args[0]
-	fmt.Fprintf(output, `AgentMate collects Codex and Claude Code lifecycle hooks and reports agent session status.
-
-Usage:
-  %s [daemon] [options]
-  %s hook --provider codex|claude [options]
-  %s statusline [--original command]
-  %s configure-hooks [--replace-hooks]
-  %s configure-service
-  %s version
-  %s --help
-
-Commands:
-  proxy            Manage USB devices and connect to remote servers
-  daemon           Run the local HTTP daemon (default command)
-  hook             Process a provider hook event from stdin
-  statusline       Forward Claude Code context usage from stdin
-  configure-hooks  Install hooks for detected providers
-  configure-service  Enable and start the current user's login service
-  version          Print the service version
-
+	fmt.Fprintln(output, `AgentMate — local hooks, remote sources and USB devices
+Usage: agentmate [daemon] [options]
+       agentmate install [--skip-hooks] [--providers codex,claude] [--replace-hooks]
+       agentmate configure-hooks [--providers codex,claude] [--replace-hooks]
+       agentmate configure-service
+       agentmate hook --provider codex|claude [--endpoint URL]
+       agentmate statusline [--original command]
+       agentmate version
 Daemon options:
-  -listen string             Listen address (default 127.0.0.1:8765)
-  -session-timeout duration  Session inactivity timeout (default 5m)
-  -log-level string          Log level: debug, info, warn, or error (default info)
-  -device-ports string       Comma-separated serial ports to probe (default automatic USB scan)
-  -devices-enabled bool     Enable local devices (default true)
-  -proxy-enabled bool       Enable HTTPS proxy connections (default true)
-  -proxy-listen string      Proxy HTTPS address (default 0.0.0.0:8766)
-
-Proxy options:
-  -listen string            Local Web address (default 127.0.0.1:8767)
-  -config string            Private proxy configuration file
-  -server string            HTTPS server origin; may be repeated
-  -device-ports string      Comma-separated serial ports
-  -log-file string          Append runtime logs to a private file
-
-Configure-service options:
-  -mode string              daemon (default) or proxy
-  -config string            Proxy configuration file
-
-Hook options:
-  -provider string  Provider name: codex or claude (required)
-  -endpoint string  Event endpoint (default Unix socket; AGENTMATE_ENDPOINT overrides)
-
-Configure-hooks options:
-  --replace-hooks   Replace existing hooks instead of merging them
-`, name, name, name, name, name, name, name)
+ -config PATH          Node configuration (default ~/.agentmate/config.json)
+ -listen ADDRESS       Local panel (default 127.0.0.1:8765)
+ -remote-listen ADDRESS Remote HTTPS (default 0.0.0.0:8766)
+ -hook-listen ADDRESS   Windows loopback hooks (default 127.0.0.1:8768)
+ -device-ports PORTS    Explicit serial ports; default automatic USB discovery
+ -devices-enabled BOOL Enable local devices (default true)
+ -session-timeout TIME  Session inactivity timeout (default 5m)
+ -log-level LEVEL      debug, info, warn, error
+ -log-file PATH        Private runtime log
+ -background           Detach Windows console
+All nodes and firmware must use protocol 2. Proxy mode was removed.`)
 }
 
 func runConfigureService(args []string) {
 	fs := flag.NewFlagSet("configure-service", flag.ExitOnError)
-	mode := fs.String("mode", "daemon", "daemon or proxy")
-	config := fs.String("config", "", "proxy configuration file")
 	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "configure-service: unexpected arguments")
@@ -145,7 +120,7 @@ func runConfigureService(args []string) {
 		var executable string
 		executable, err = os.Executable()
 		if err == nil {
-			err = install.ConfigureServiceMode(home, executable, *mode, *config, os.Stdout)
+			err = install.ConfigureService(home, executable, os.Stdout)
 		}
 	}
 	if err != nil {
@@ -155,130 +130,180 @@ func runConfigureService(args []string) {
 }
 
 func runDaemon(args []string) {
-	// flag 包默认使用进程级的全局 FlagSet。这里单独 NewFlagSet，
-	// 让 daemon 和 hook 各自解析自己的参数，互不覆盖。
-	// ExitOnError：解析失败时打印用法并以状态码 2 退出。
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
-	// String / Duration 返回的是指针 *string、*time.Duration，默认值写在第二个参数。
-	// 后面用 *listen、*timeout 解引用，拿到用户传入或默认的值。
-	listen := fs.String("listen", "127.0.0.1:8765", "listen address")
+	configPath := fs.String("config", "", "node configuration file")
+	listen := fs.String("listen", "", "local Web address")
+	remoteListen := fs.String("remote-listen", "", "remote HTTPS address")
+	hookListen := fs.String("hook-listen", "", "Windows local hook address")
 	timeout := fs.Duration("session-timeout", 5*time.Minute, "session inactivity timeout")
-	logLevelName := fs.String("log-level", "info", "log level: debug, info, warn, or error")
-	devicePorts := fs.String("device-ports", "", "comma-separated device serial ports")
-	localDevices := fs.Bool("devices-enabled", true, "enable local devices")
-	proxyEnabled := fs.Bool("proxy-enabled", true, "enable remote proxy connections")
-	proxyListen := fs.String("proxy-listen", "0.0.0.0:8766", "proxy HTTPS address")
-	_ = fs.Parse(args) // ExitOnError 模式下解析失败会直接退出，这里的 error 到不了。
-	logLevel, err := parseLogLevel(*logLevelName)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "agentmate daemon:", err)
+	levelName := fs.String("log-level", "info", "log level")
+	ports := fs.String("device-ports", "", "comma-separated serial ports")
+	devicesEnabled := fs.Bool("devices-enabled", true, "enable local devices")
+	background := fs.Bool("background", false, "detach console")
+	logFile := fs.String("log-file", "", "private runtime log")
+	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "unexpected arguments; proxy mode was removed, use daemon")
 		os.Exit(2)
 	}
-	logger := slog.New(plainlog.New(os.Stdout, logLevel))
-	if err := serveDaemon(*listen, *timeout, logger, *devicePorts, *localDevices, *proxyEnabled, *proxyListen); err != nil {
+	level, err := parseLogLevel(*levelName)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	output := os.Stdout
+	if *logFile != "" {
+		if err = securestore.WriteLogDirectory(*logFile); err == nil {
+			output, err = os.OpenFile(*logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		}
+		if err == nil {
+			err = securestore.Protect(*logFile, false)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		defer output.Close()
+	}
+	if *background {
+		detachConsole()
+	}
+	logger := slog.New(plainlog.New(output, level))
+	home, err := os.UserHomeDir()
+	if err != nil {
+		logger.Error("AgentMate startup failed", "error", err)
+		os.Exit(1)
+	}
+	if *configPath == "" {
+		*configPath = nodeconfig.DefaultPath(home)
+	}
+	cfg, err := nodeconfig.Load(*configPath)
+	if err == nil {
+		if *listen != "" {
+			cfg.Listen = *listen
+		}
+		if *remoteListen != "" {
+			cfg.RemoteListen = *remoteListen
+		}
+		if *hookListen != "" {
+			cfg.HookListen = *hookListen
+		}
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "devices-enabled" {
+				cfg.DevicesEnabled = *devicesEnabled
+			}
+			if f.Name == "device-ports" {
+				cfg.DevicePorts = []string{}
+				for _, p := range strings.Split(*ports, ",") {
+					if p = strings.TrimSpace(p); p != "" {
+						cfg.DevicePorts = append(cfg.DevicePorts, p)
+					}
+				}
+			}
+		})
+		err = nodeconfig.Validate(cfg)
+	}
+	if err == nil {
+		err = serveUnified(*configPath, cfg, *timeout, logger)
+	}
+	if err != nil {
 		logger.Error("AgentMate daemon stopped", "error", err)
 		os.Exit(1)
 	}
 }
-
-func serveDaemon(address string, timeout time.Duration, logger *slog.Logger, portList string, localDevices, proxyEnabled bool, proxyAddress string) error {
-	tcpListener, err := net.Listen("tcp", address)
-	if err != nil {
-		return err
-	}
-	defer tcpListener.Close()
-	socketPath, err := ipc.DefaultSocketPath()
-	if err != nil {
-		return err
-	}
-	unixListener, err := ipc.Listen(socketPath)
-	if err != nil {
-		return err
-	}
-	defer unixListener.Close()
-	// NewManager 返回 *Manager。方法定义在指针接收者上，
-	// 这样 HTTP 处理和后台扫描共享同一份会话表，而不是各自拿到一份拷贝。
-	manager := service.NewManager(timeout, logger)
-	// chan struct{} 是只用来发信号的 channel：struct{} 不占内存，也不携带数据。
-	// 无缓冲 channel 必须有接收方才会发送成功；这里不用发送，而是靠 close 广播退出。
+func serveUnified(configPath string, cfg nodeconfig.Config, timeout time.Duration, logger *slog.Logger) error {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 	stop := make(chan struct{})
-	defer close(stop) // defer 把调用推迟到当前函数返回时执行，用来通知后台 goroutine 退出。
-	// go 启动一个 goroutine（由运行时调度的轻量线程）。RunExpiry 会一直循环，直到 stop 被关闭。
-	go manager.RunExpiry(stop, 5*time.Second)
+	defer close(stop)
+	local := service.NewManager(timeout, logger)
+	local.SetNodeID(cfg.NodeID)
+	go local.RunExpiry(stop, 5*time.Second)
 	usage := codexusage.New()
 	go usage.Run(stop)
-	go codexusage.RunSessionContext(stop, manager)
-	var ports []string
-	if portList != "" {
-		for _, p := range strings.Split(portList, ",") {
-			p = strings.TrimSpace(p)
-			if p != "" {
-				ports = append(ports, p)
-			}
-		}
+	go codexusage.RunSessionContext(stop, local)
+	manager, err := sources.New(configPath, local, usage, logger)
+	if err != nil {
+		return fmt.Errorf("initialize sources: %w", err)
 	}
+	// Command-line overrides apply to this invocation, without rewriting durable configuration.
 	var devices *device.Manager
-	if localDevices {
-		devices, err = device.New(manager, usage, logger, ports)
+	if cfg.DevicesEnabled {
+		devices, err = device.New(manager, manager.Usage(), logger, cfg.DevicePorts)
 		if err != nil {
-			return fmt.Errorf("initialize devices: %w", err)
+			return err
 		}
+		go devices.Run(ctx)
 	}
-	deviceContext, cancelDevices := context.WithCancel(context.Background())
-	defer cancelDevices()
-	if devices != nil {
-		go devices.Run(deviceContext)
+	access, cert, err := remote.LoadAccess(filepath.Join(filepath.Dir(configPath), "server.json"))
+	if err != nil {
+		return err
 	}
-	serveErrors := make(chan error, 3)
-	var relay *remote.Server
-	var proxyServer *http.Server
-	if proxyEnabled {
-		home, homeErr := os.UserHomeDir()
-		if homeErr != nil {
-			return homeErr
+	if access.ServerID != cfg.NodeID {
+		return fmt.Errorf("node identity differs from access credentials")
+	}
+	remoteListener, err := net.Listen("tcp", cfg.RemoteListen)
+	if err != nil {
+		return fmt.Errorf("listen for subscriptions: %w", err)
+	}
+	defer remoteListener.Close()
+	relay := remote.NewServer(local, usage, access, remote.AccessInfo{Port: remoteListener.Addr().String(), Token: access.Token, Fingerprint: remote.Fingerprint(cert)}, logger)
+	go relay.Run(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); manager.Run(ctx) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
 		}
-		access, cert, accessErr := remote.LoadAccess(remote.DefaultAccessPath(home))
-		if accessErr != nil {
-			return accessErr
+	}()
+	handler := httpapi.NewUnified(local, manager, logger, devices, relay)
+	web := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	defer web.Close()
+	webListener, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	defer webListener.Close()
+	remoteHTTP := &http.Server{Handler: relay.Handler(), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10}
+	defer remoteHTTP.Close()
+	errors := make(chan error, 4)
+	go func() { errors <- web.Serve(webListener) }()
+	go func() {
+		errors <- remoteHTTP.Serve(tls.NewListener(remoteListener, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}))
+	}()
+	var hookServer *http.Server
+	if runtime.GOOS == "windows" {
+		hookListener, e := net.Listen("tcp", cfg.HookListen)
+		if e != nil {
+			return fmt.Errorf("listen for local hooks: %w", e)
 		}
-		listener, listenErr := net.Listen("tcp", proxyAddress)
-		if listenErr != nil {
-			return fmt.Errorf("listen for proxies: %w", listenErr)
+		defer hookListener.Close()
+		hookServer = &http.Server{Handler: httpapi.LocalHooks(local, logger), ReadHeaderTimeout: time.Second, MaxHeaderBytes: 64 << 10}
+		defer hookServer.Close()
+		go func() { errors <- hookServer.Serve(hookListener) }()
+	} else {
+		path := filepath.Join(filepath.Dir(configPath), "run", "agentmate.sock")
+		listener, e := ipc.Listen(path)
+		if e != nil {
+			return e
 		}
 		defer listener.Close()
-		relay = remote.NewServer(manager, usage, access, remote.AccessInfo{Port: listener.Addr().String(), Token: access.Token, Fingerprint: remote.Fingerprint(cert)}, logger)
-		go relay.Run(deviceContext)
-		proxyServer = &http.Server{Handler: relay.Handler(), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10}
-		defer proxyServer.Close()
-		go func() {
-			serveErrors <- proxyServer.Serve(tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}))
-		}()
-		logger.Info("proxy listener starting", "listen", proxyAddress)
+		hookServer = &http.Server{Handler: httpapi.LocalHooks(local, logger), ReadHeaderTimeout: time.Second}
+		defer hookServer.Close()
+		go func() { errors <- hookServer.Serve(listener) }()
 	}
-	server := &http.Server{Handler: httpapi.NewDaemon(manager, logger, usage, devices, relay), ReadHeaderTimeout: 10 * time.Second}
-	go func() { serveErrors <- server.Serve(tcpListener) }()
-	go func() { serveErrors <- server.Serve(unixListener) }()
-	logger.Info("AgentMate daemon starting",
-		"version", version.Version,
-		"listen", address,
-		"socket", socketPath,
-		"session_timeout", timeout.String(),
-		"device_ports", len(ports),
-	)
-	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stopSignals()
+	logger.Info("AgentMate daemon starting", "version", version.Version, "listen", cfg.Listen, "remote_listen", cfg.RemoteListen, "sources", len(cfg.Sources))
 	select {
-	case err := <-serveErrors:
-		_ = server.Close()
+	case err := <-errors:
 		return err
-	case <-signalContext.Done():
-		cancelDevices()
-		shutdownContext, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		if proxyServer != nil {
-			_ = proxyServer.Shutdown(shutdownContext)
-		}
-		return server.Shutdown(shutdownContext)
+	case <-ctx.Done():
+		shutdown, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelShutdown()
+		_ = remoteHTTP.Shutdown(shutdown)
+		_ = hookServer.Shutdown(shutdown)
+		return web.Shutdown(shutdown)
 	}
 }
 
@@ -332,6 +357,7 @@ func runStatusLine(args []string) {
 func runConfigureHooks(args []string) {
 	fs := flag.NewFlagSet("configure-hooks", flag.ExitOnError)
 	replaceHooks := fs.Bool("replace-hooks", false, "replace existing hooks instead of merging them")
+	providers := fs.String("providers", "", "comma-separated providers")
 	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "configure-hooks: unexpected arguments")
@@ -349,9 +375,42 @@ func runConfigureHooks(args []string) {
 	}
 	// LookPath 是变量，类型为 func(string) (string, error)，默认指向 exec.LookPath。
 	// 生产代码用它在 PATH 里找 claude / codex；测试可以换成假实现。
-	if err := install.ConfigureHooks(home, install.LookPath, executable, os.Stdout, *replaceHooks); err != nil {
+	if err := install.ConfigureProviders(home, install.LookPath, executable, os.Stdout, *replaceHooks, splitProviders(*providers)); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	fmt.Println("Hooks 配置完成。如 Codex 提示，请使用 /hooks 检查并信任新增 hooks。")
+}
+
+func splitProviders(value string) []string {
+	out := []string{}
+	for _, p := range strings.Split(value, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+func runInstall(args []string) {
+	fs := flag.NewFlagSet("install", flag.ExitOnError)
+	skip := fs.Bool("skip-hooks", false, "skip agent configuration")
+	replace := fs.Bool("replace-hooks", false, "replace existing hooks")
+	providers := fs.String("providers", "", "comma-separated providers")
+	_ = fs.Parse(args)
+	if fs.NArg() != 0 {
+		fmt.Fprintln(os.Stderr, "install: unexpected arguments")
+		os.Exit(2)
+	}
+	home, err := os.UserHomeDir()
+	var executable string
+	if err == nil {
+		executable, err = os.Executable()
+	}
+	if err == nil {
+		err = install.Install(home, executable, install.Options{SkipHooks: *skip, ReplaceHooks: *replace, Providers: splitProviders(*providers)}, os.Stdout)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agentmate install:", err)
+		os.Exit(1)
+	}
 }

@@ -1,4 +1,4 @@
-// Package remote implements the authenticated AgentMate proxy protocol.
+// Package remote implements the authenticated AgentMate subscription protocol.
 package remote
 
 import (
@@ -11,12 +11,11 @@ import (
 	"time"
 
 	"agentmate/internal/codexusage"
-	"agentmate/internal/device"
 	"agentmate/internal/model"
 	"agentmate/internal/service"
 )
 
-const Protocol = 1
+const Protocol = 2
 const Heartbeat = 10 * time.Second
 const OfflineAfter = 30 * time.Second
 
@@ -43,7 +42,6 @@ type Envelope struct {
 	Kind     string    `json:"kind"`
 	Snapshot *Snapshot `json:"snapshot,omitempty"`
 	Alert    *Alert    `json:"alert,omitempty"`
-	Command  *Command  `json:"command,omitempty"`
 }
 type Alert struct {
 	ID        string    `json:"id"`
@@ -54,46 +52,28 @@ type Alert struct {
 }
 type Registration struct {
 	Protocol   int    `json:"protocol"`
-	ProxyID    string `json:"proxy_id"`
+	NodeID     string `json:"node_id"`
 	Name       string `json:"name"`
 	Active     bool   `json:"active"`
 	Generation string `json:"generation"`
 }
 type Registered struct {
 	Protocol int    `json:"protocol"`
-	ServerID string `json:"server_id"`
+	NodeID   string `json:"node_id"`
 	Lease    string `json:"lease"`
 	Epoch    string `json:"epoch"`
 }
 type Report struct {
-	Active     bool            `json:"active"`
-	Generation string          `json:"generation"`
-	Devices    []device.Status `json:"devices"`
+	Active     bool   `json:"active"`
+	Generation string `json:"generation"`
 }
-type ProxyStatus struct {
-	ProxyID    string          `json:"proxy_id"`
-	Name       string          `json:"name"`
-	Online     bool            `json:"online"`
-	Active     bool            `json:"active"`
-	Generation string          `json:"generation"`
-	LastSeen   time.Time       `json:"last_seen"`
-	Devices    []device.Status `json:"devices"`
-}
-type Command struct {
-	ID         string    `json:"id"`
-	DeviceID   string    `json:"device_id"`
-	Kind       string    `json:"kind"`
-	Setting    string    `json:"setting,omitempty"`
-	Value      int       `json:"value"`
+type ClientStatus struct {
+	NodeID     string    `json:"node_id"`
+	Name       string    `json:"name"`
+	Online     bool      `json:"online"`
+	Active     bool      `json:"active"`
 	Generation string    `json:"generation"`
-	ExpiresAt  time.Time `json:"expires_at"`
-}
-type Operation struct {
-	ID        string    `json:"id"`
-	ProxyID   string    `json:"proxy_id"`
-	State     string    `json:"state"`
-	Error     string    `json:"error,omitempty"`
-	UpdatedAt time.Time `json:"updated_at"`
+	LastSeen   time.Time `json:"last_seen"`
 }
 
 func RandomID() string {

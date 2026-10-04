@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode"
@@ -36,7 +37,7 @@ type commandRunner func(context.Context, string, ...string) (string, error)
 // ConfigureService installs and starts the current user's login service.
 // A failure is returned to the CLI; install.sh treats it as a partial installation.
 func ConfigureService(home, executable string, output io.Writer) error {
-	if os.Getuid() == 0 || os.Getenv("SUDO_USER") != "" {
+	if runtime.GOOS != "windows" && os.Getuid() == 0 || os.Getenv("SUDO_USER") != "" {
 		return fmt.Errorf("run configure-service as your regular user, without sudo")
 	}
 	for _, path := range []string{home, executable} {
@@ -48,8 +49,14 @@ func ConfigureService(home, executable string, output io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("inspect service executable: %w", err)
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+	if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0111 == 0) {
 		return fmt.Errorf("service executable is not an executable regular file: %s", executable)
+	}
+	if runtime.GOOS == "windows" {
+		return configureWindowsPlatform(home, executable, output)
+	}
+	if err := removeLegacyService(home, output); err != nil {
+		return err
 	}
 	spec, err := platformService(home, executable)
 	if err != nil {
@@ -204,16 +211,13 @@ func systemdQuoted(value string) string {
 
 // Renderers are platform-neutral so both formats can be tested on either OS.
 func darwinService(home, executable string, uid int) serviceSpec {
-	return darwinServiceMode(home, executable, uid, "daemon", "")
+	return darwinServiceSpec(home, executable, uid)
 }
 
-func darwinServiceMode(home, executable string, uid int, mode, config string) serviceSpec {
+func darwinServiceSpec(home, executable string, uid int) serviceSpec {
+	mode := "daemon"
 	label := serviceLabel
 	arguments := "<string>daemon</string>"
-	if mode == "proxy" {
-		label = "com.agentmate.proxy"
-		arguments = "<string>proxy</string><string>-config</string><string>" + xmlText(config) + "</string>"
-	}
 	path := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
 	logs := filepath.Join(home, ".agentmate", "logs")
 	domain := fmt.Sprintf("gui/%d", uid)
@@ -256,16 +260,12 @@ func darwinServiceMode(home, executable string, uid int, mode, config string) se
 }
 
 func linuxService(home, executable, configHome string) (serviceSpec, error) {
-	return linuxServiceMode(home, executable, configHome, "daemon", "")
+	return linuxServiceSpec(home, executable, configHome)
 }
 
-func linuxServiceMode(home, executable, configHome, mode, config string) (serviceSpec, error) {
+func linuxServiceSpec(home, executable, configHome string) (serviceSpec, error) {
 	unit := "agentmate.service"
 	arguments := "daemon"
-	if mode == "proxy" {
-		unit = "agentmate-proxy.service"
-		arguments = "proxy -config " + systemdQuoted(config)
-	}
 	if configHome == "" {
 		configHome = filepath.Join(home, ".config")
 	}

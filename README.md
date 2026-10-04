@@ -1,12 +1,12 @@
 # AgentMate
 
-AgentMate 是一个本地 Go 守护进程，收集 Codex 与 Claude Code 的生命周期 hook，并汇总 agent 会话状态。设备也可以通过 Windows、macOS 或 Linux 上的 `agentmate proxy` 接入 WSL 或局域网服务端。
+AgentMate 是一个本地 Go 守护进程，收集 Codex 与 Claude Code 的生命周期 hook，并汇总 agent 会话状态。同一个服务可订阅 WSL 或远程节点，并将本地与多个远程来源的会话汇总到本机 USB 设备。
 
 Provider 行为集中在 `internal/adapter`：`CodexAdapter` 与 `ClaudeAdapter` 实现同一套 `Adapter` 接口，负责 hook 映射、hook 配置、CLI 检测与进程边界。Hook 运行器、安装器与进程发现均通过 adapter 注册表工作；daemon 接收规范化后的 `AgentEvent`。要新增 provider，实现该接口并在该包的 registry 中注册到 `adapter.All()` / `adapter.Get()`。Provider 特有的 payload 字段可从 `Payload.Raw` 读取。
 
 ## 构建
 
-三平台预编译发布包与对应安装说明见 [release](release/README.md)。运行 `./release/build.sh` 可生成 macOS、Linux、Windows 的 amd64／arm64 发布包；**Windows 只支持安装为代理模式**。
+三平台预编译发布包与对应安装说明见 [release](release/README.md)。运行 `./release/build.sh` 可生成 macOS、Linux、Windows 的 amd64／arm64 发布包，三平台使用同一服务。
 
 ```bash
 go build -buildvcs=false -o agentmate ./cmd/agentmate
@@ -26,13 +26,13 @@ go build -buildvcs=false -ldflags "-X agentmate/internal/version.Version=1.2.3" 
 ./install.sh
 ```
 
-默认安装脚本所在目录下的 `agentmate`。也可以显式指定二进制路径，例如 `./install.sh ./agentmate`。
+默认安装脚本所在目录下的 `agentmate`。也可以显式指定二进制路径，例如 `./install.sh --binary /absolute/path/agentmate`。
 
-若要替换现有 hook，使用 `-F` 或 `--replace-hooks`：
+若要替换现有 hook，使用 `--replace-hooks`：
 
 ```bash
-./install.sh -F
-./install.sh --replace-hooks ./agentmate
+./install.sh --replace-hooks
+./install.sh --replace-hooks
 ```
 
 该选项会替换 Claude Code 与 Codex JSON 配置中的整个 `hooks` 对象，并移除 `~/.codex/config.toml` 中的 inline hook。其他设置会保留。每个被修改的配置文件在变更前都会备份为 `*.agentmate-TIMESTAMP.bak`。不使用该选项时，JSON hook 会合并；若 Codex 已存在 inline hook 配置，安装会中止并提示手动合并。
@@ -43,7 +43,7 @@ go build -buildvcs=false -ldflags "-X agentmate/internal/version.Version=1.2.3" 
 ~/.agentmate/bin/agentmate configure-hooks --replace-hooks
 ```
 
-安装脚本支持 macOS 与 Linux，会将 AgentMate 复制到 `~/.agentmate/bin/agentmate`。以普通用户运行，无需 `sudo`。安装过程中会输出系统与二进制检查、检测到的 provider、配置备份与 hook 写入情况。Hook 会为 PATH 中检测到的 provider（`codex` 和/或 `claude`）配置，并通过可执行文件的绝对路径调用，因此即使 `~/.agentmate/bin` 不在 PATH 中也能工作。
+安装脚本支持 macOS、Linux 与 Windows（使用 install.ps1），会将 AgentMate 复制到 `~/.agentmate/bin/agentmate`。以普通用户运行，无需 `sudo`。安装过程中会输出系统与二进制检查、检测到的 provider、配置备份与 hook 写入情况。Hook 会为 PATH 中检测到的 provider（`codex` 和/或 `claude`）配置，并通过可执行文件的绝对路径调用，因此即使 `~/.agentmate/bin` 不在 PATH 中也能工作。
 
 安装完成后会启用用户级登录自启动并立即启动 daemon，重复安装会重启服务。macOS 使用 `~/Library/LaunchAgents/com.agentmate.daemon.plist`；Linux 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agentmate.service`，需要可连接的 systemd 用户服务。服务配置替换前会备份为 `*.agentmate-TIMESTAMP.bak`，服务配置与备份权限均为 `0600`。服务使用默认 daemon 参数，不加载 shell 启动文件。
 
@@ -92,29 +92,23 @@ Daemon 默认在 `127.0.0.1:8765` 提供浏览器与 API 服务。Hook 使用私
 
 在浏览器打开 `http://127.0.0.1:8765/` 可查看所有已检测会话的实时面板（若按上文修改了 `-listen`，则使用对应端口）。页面与 `/v1/status` 共用 daemon 的 HTTP 端口，每两秒刷新；已结束的会话在 daemon 重启前仍可见。
 
-## 代理模式（Windows／WSL／局域网）
+## 本地与远程来源
 
-服务端默认同时启用本地设备发现和代理 HTTPS 接入（`0.0.0.0:8766`）。可用 `-devices-enabled=false` 或 `-proxy-enabled=false` 分别关闭；`-proxy-listen` 修改专用接入地址，不改变本地 Web 或 hook socket。
+每台机器运行同一个 daemon，本地 hook 接口始终存在。安装时可用 `--skip-hooks` 跳过 agent 配置，或用 `--providers codex,claude` 指定 provider。远程来源初始为空，在面板中添加和删除，分别启停并持久保存。服务对外发布本地数据，面板和设备使用多源汇总。
 
-设备所在电脑运行：
+本地标识固定为 LOCAL；远程名称为 3–8 个字母、数字或下划线，转大写后保持唯一。Session 短名按来源独立分配，设备标题为 `LOCAL*S1`、`WSL*S1`，agent 由图标识别。订阅客户端列表展示连接到本机的节点；设备只能在设备所在节点管理。
 
-```sh
-./agentmate proxy
-# 也可预填一个或多个服务端地址，再通过 Web 补齐凭据：
-./agentmate proxy -server https://127.0.0.1:8766 -server https://server.example:8766
-```
+Windows 安装使用 `.\install.ps1`，同样支持本地 hooks 和 COM 口设备。Windows + WSL + 远程服务器场景中，三处均安装服务，Windows 添加两个来源并连接设备即可。Windows hooks 的回环端口默认 8768，独立于面板监听；Unix 保留私有 socket。
 
-从服务端本机面板查看并复制访问令牌与证书指纹，再打开代理面板 `http://127.0.0.1:8767/` 添加服务端。代理与所有配置完整的服务端保持连接，一次只选一个显示；一个服务端时自动选中。断线保持选择，设备显示离线并冻结计时，本地设备设置继续可用。
-
-macOS／Linux 用 `./install.sh --mode proxy` 安装代理并启用登录自启动，不配置 hooks；Windows 用 `go build -buildvcs=false -o agentmate.exe ./cmd/agentmate` 构建后运行 `.\install.ps1`。Windows 代理直接管理 COM 口，无需把 USB 绑定到 WSL。接入、安全、自启动及 API 说明见 [代理模式](docs/proxy_mode.md)。
+接入、配置迁移和 API 详见 [统一节点](docs/unified_nodes.md)。服务、远程节点及固件必须配套使用协议 2，不支持旧运行协议。
 
 ## ESP32 设备
 
-Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/cu.*` 或 Linux `/dev/ttyUSB*` 端口（Windows 代理发现 `COM*`），并通过 AgentMate `HELLO` 确认协议。也可用 `-device-ports /dev/cu.usbserialXXXX` 指定端口；多个端口用逗号分隔。macOS 自动读取 USB 厂商 ID 需要启用 cgo 构建；不含 cgo 的 macOS 构建需指定端口。正常模式设备接入后直接校时并同步会话和用量，无需配对。新烧录设备若处于产测模式，面板会提示先完成产测并通过 `AT+MODE=NORMAL` 切换模式。面板还提供 TFT 亮度、灯环亮度、旋转角度设置，以及临时显示／关闭设备信息页。
+Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/cu.*` 或 Linux `/dev/ttyUSB*` 端口（Windows 发现 `COM*`），并通过 AgentMate `HELLO` 确认协议。也可用 `-device-ports /dev/cu.usbserialXXXX` 指定端口；多个端口用逗号分隔。macOS 自动读取 USB 厂商 ID 需要启用 cgo 构建；不含 cgo 的 macOS 构建需指定端口。正常模式设备接入后直接校时并同步会话和用量，无需配对。新烧录设备若处于产测模式，面板会提示先完成产测并通过 `AT+MODE=NORMAL` 切换模式。面板还提供 TFT 亮度、灯环亮度、旋转角度设置，以及临时显示／关闭设备信息页。
 
 `GET /v1/devices` 返回设备状态；`PATCH /v1/devices/{device_id}/settings` 每次接收一项设置，亮度为 0～100 的整数百分比，如 `{"tft_brightness":75}`、`{"led_brightness":25}` 或 `{"rotation":90}`。`POST /v1/devices/{device_id}/show-info` 接收 `{"seconds":10}`，允许 0～60 秒，0 关闭，省略 seconds 时默认 10 秒。写操作排队后返回 `202`，再读取设备列表查看结果。设备写接口只接受本机回环地址且 Origin 与 Host 同源的请求。
 
-服务端使用扩展后的协议 **1**：SESSION 包含项目目录名，TIME 包含当前 UTC 偏移，USAGE 包含重置时刻的 UTC 偏移，用量通过 BEGIN／END 整批提交，刷新时保留原画面。时区／夏令时变化和每 30 分钟会重新校时。字段、接口与验证方式见 [设备 UI 协议适配](docs/device_ui_protocol.md)。
+服务端使用扩展后的协议 **2**：SESSION 包含项目目录名、主机短名和 Session 短名，TIME 包含当前 UTC 偏移，USAGE 包含重置时刻的 UTC 偏移，用量通过 BEGIN／END 整批提交，刷新时保留原画面。时区／夏令时变化和每 30 分钟会重新校时。字段、接口与验证方式见 [设备 UI 协议适配](docs/device_ui_protocol.md)。
 
 页面还会显示 Codex 账号配额窗口：已用百分比与重置时间。AgentMate 通过本地共享 Codex app-server 的 Unix socket 每分钟读取一次 `account/rateLimits/read`，并在 `/v1/codex-usage` 提供缓存结果。这需要本地 Codex app-server 正在运行，且 Codex 登录能提供 ChatGPT 速率限制。若任一条件不满足，配额区域会显示不可用；会话监控仍会继续。
 

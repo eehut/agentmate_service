@@ -1,6 +1,7 @@
-package proxy
+package sources
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -90,7 +91,7 @@ func (s *source) apply(snapshot *remote.Snapshot, generation string) {
 		now := time.Now()
 		for _, wire := range snapshot.Sessions {
 			session := wire.Session
-			session.SourceID = generation
+			session.SourceID, session.SourceEpoch, _ = strings.Cut(generation, ":")
 			session.TaskSeconds = wire.TaskSeconds
 			if !wire.TaskRunningAt.IsZero() {
 				elapsed := snapshot.At.Sub(wire.TaskRunningAt)

@@ -1,4 +1,4 @@
-package proxy
+package sources
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentmate/internal/model"
+	"agentmate/internal/nodeconfig"
 	"agentmate/internal/remote"
 )
 
@@ -33,17 +34,17 @@ func TestStreamSequenceRecovery(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			epoch := remote.RandomID()
-			registered := remote.Registered{Protocol: remote.Protocol, Lease: remote.RandomID(), ServerID: remote.RandomID(), Epoch: epoch}
+			registered := remote.Registered{Protocol: remote.Protocol, Lease: remote.RandomID(), NodeID: remote.RandomID(), Epoch: epoch}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
-				case "/v1/proxy/register":
+				case "/v2/subscriptions/register":
 					remote.JSON(w, 201, registered)
-				case "/v1/proxy/stream":
+				case "/v2/subscriptions/stream":
 					w.Header().Set("Content-Type", "text/event-stream")
 					for _, envelope := range test.messages {
 						envelope.Epoch = epoch
 						if envelope.Kind == "snapshot" {
-							envelope.Snapshot = &remote.Snapshot{At: time.Now(), Status: model.Status{Total: 1}, Sessions: []remote.WireSession{{Session: model.Session{Provider: "codex", SessionID: "same", Project: fmt.Sprint(envelope.Sequence)}}}}
+							envelope.Snapshot = &remote.Snapshot{At: time.Now(), Status: model.Status{Total: 1}, Sessions: []remote.WireSession{{Session: model.Session{Provider: "codex", SessionID: "same", SessionShortName: "S1", Project: fmt.Sprint(envelope.Sequence)}}}}
 						}
 						data, _ := json.Marshal(envelope)
 						id := fmt.Sprintf("%s:%d", epoch, envelope.Sequence)
@@ -58,13 +59,15 @@ func TestStreamSequenceRecovery(t *testing.T) {
 			}))
 			defer server.Close()
 			logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-			manager, err := New(filepath.Join(t.TempDir(), "proxy.json"), logger)
+			manager, err := New(filepath.Join(t.TempDir(), "config.json"), nil, nil, logger)
 			if err != nil {
 				t.Fatal(err)
 			}
-			c := &connection{config: ServerConfig{ID: "A", URL: server.URL}, signal: make(chan struct{}, 1), seen: map[string]time.Time{}}
-			manager.connections["A"] = c
-			manager.config.Selected = "A"
+			c := &connection{config: nodeconfig.Source{ID: "AAA", Name: "AAA", Enabled: true, URL: server.URL}, signal: make(chan struct{}, 1), seen: map[string]time.Time{}}
+			manager.connections["AAA"] = c
+			manager.config.Sources = []nodeconfig.Source{c.config}
+			c.projected = newSource()
+			c.start = time.Now()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			err = manager.session(ctx, c, server.Client())
@@ -79,51 +82,5 @@ func TestStreamSequenceRecovery(t *testing.T) {
 				t.Fatal("gap retained resume position")
 			}
 		})
-	}
-}
-
-func TestSelectionAndRestartResetProjectionAndAlerts(t *testing.T) {
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	m, err := New(filepath.Join(t.TempDir(), "proxy.json"), logger)
-	if err != nil {
-		t.Fatal(err)
-	}
-	c := &connection{config: ServerConfig{ID: "A"}, epoch: remote.RandomID(), seen: map[string]time.Time{}}
-	m.connections["A"] = c
-	m.config.Selected = "A"
-	ch, stop := m.Subscribe()
-	defer stop()
-	snapshot := &remote.Snapshot{At: time.Now(), Status: model.Status{Total: 1}, Sessions: []remote.WireSession{{Session: model.Session{Provider: "codex", SessionID: "same"}}}}
-	m.receive(c, remote.Envelope{Kind: "snapshot", Snapshot: snapshot})
-	<-ch
-	before := m.Snapshot().Sessions[0].SourceID
-	c.epoch = remote.RandomID()
-	m.receive(c, remote.Envelope{Kind: "snapshot", Snapshot: snapshot})
-	<-ch
-	if before == m.Snapshot().Sessions[0].SourceID {
-		t.Fatal("server restart retained device identity")
-	}
-	alert := &remote.Alert{ID: remote.RandomID(), Kind: "completed", At: time.Now()}
-	m.receive(c, remote.Envelope{Kind: "alert", Alert: alert})
-	if (<-ch).Kind != "completed" {
-		t.Fatal("live alert missing")
-	}
-	m.receive(c, remote.Envelope{Kind: "alert", Alert: alert})
-	select {
-	case <-ch:
-		t.Fatal("duplicate alert")
-	default:
-	}
-	m.selectionStart = time.Now().Add(time.Second)
-	alert.ID = remote.RandomID()
-	m.receive(c, remote.Envelope{Kind: "alert", Alert: alert})
-	select {
-	case <-ch:
-		t.Fatal("pre-selection alert")
-	default:
-	}
-	stop()
-	if _, ok := <-ch; ok {
-		t.Fatal("subscription not canceled")
 	}
 }

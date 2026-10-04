@@ -52,3 +52,31 @@ func TestRejectsSymlinkConfiguration(t *testing.T) {
 		t.Fatal("accepted a symlink")
 	}
 }
+
+func TestAtomicExecutableReplacement(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bin", "agentmate")
+	if err := WriteExecutable(path, []byte("old executable")); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutable(path, []byte("new executable")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "new executable" {
+		t.Fatal(string(data), err)
+	}
+	backups, err := filepath.Glob(path + ".agentmate-*.bak")
+	if err != nil || len(backups) != 1 {
+		t.Fatal(backups, err)
+	}
+	data, err = os.ReadFile(backups[0])
+	if err != nil || string(data) != "old executable" {
+		t.Fatal(string(data), err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil || info.Mode().Perm() != 0755 {
+			t.Fatalf("executable permissions: %v %v", info, err)
+		}
+	}
+}

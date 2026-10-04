@@ -3,12 +3,15 @@
 package install
 
 import (
+	"agentmate/internal/commandline"
+	"agentmate/internal/securestore"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -24,14 +27,30 @@ var LookPath = exec.LookPath
 // lookPath 的类型是 func(string) (string, error)，和 exec.LookPath 的签名一致。
 // executable 是 hook 里要调用的 agentmate 绝对路径。
 func ConfigureHooks(home string, lookPath func(string) (string, error), executable string, output io.Writer, replaceHooks bool) error {
-	installed := map[string]bool{}
+	return ConfigureProviders(home, lookPath, executable, output, replaceHooks, nil)
+}
+func ConfigureProviders(home string, lookPath func(string) (string, error), executable string, output io.Writer, replaceHooks bool, providers []string) error {
+	selected := map[string]bool{}
+	for _, p := range providers {
+		if _, ok := adapter.Get(p); !ok {
+			return fmt.Errorf("unknown provider %q", p)
+		}
+		selected[p] = true
+	}
+	all := []adapter.Adapter{}
 	for _, a := range adapter.All() {
+		if len(selected) == 0 || selected[a.Name()] {
+			all = append(all, a)
+		}
+	}
+	installed := map[string]bool{}
+	for _, a := range all {
 		path, err := lookPath(a.CLIName())
 		installed[a.Name()] = err == nil
 		printProviderCheck(output, a.DisplayName(), path, err == nil)
 	}
 	// Check legacy configurations before writing any provider's JSON file.
-	for _, a := range adapter.All() {
+	for _, a := range all {
 		if !installed[a.Name()] || a.LegacyTOMLPath(home) == "" {
 			continue
 		}
@@ -41,7 +60,7 @@ func ConfigureHooks(home string, lookPath func(string) (string, error), executab
 			return err
 		}
 	}
-	for _, a := range adapter.All() {
+	for _, a := range all {
 		if !installed[a.Name()] {
 			fmt.Fprintf(output, "跳过 %s hooks：PATH 中未找到 %s。\n", a.DisplayName(), a.CLIName())
 			continue
@@ -69,11 +88,14 @@ func configureClaudeStatusLine(root map[string]any, executable string) error {
 		return fmt.Errorf("unsupported Claude Code statusLine type %q", kind)
 	}
 	original, _ := status["command"].(string)
-	if strings.Contains(original, " statusline --original ") {
+	if strings.Contains(original, " statusline --original ") || isWindowsStatusLine(original, executable) {
 		return nil // AgentMate already wraps this command.
 	}
 	status["type"] = "command"
 	status["command"] = shellQuote(executable) + " statusline --original " + shellQuote(original)
+	if runtime.GOOS == "windows" {
+		status["command"] = commandline.Invoke(executable, "statusline", "--original", original)
+	}
 	root["statusLine"] = status
 	return nil
 }
@@ -124,10 +146,8 @@ func configureCodexTOML(path string, replaceHooks bool, output io.Writer) error 
 	if err != nil {
 		return fmt.Errorf("encode Codex config.toml %s: %w", path, err)
 	}
-	if err := backupExisting(path, output); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, updated, 0600); err != nil {
+
+	if err := writeProviderConfig(path, updated); err != nil {
 		return fmt.Errorf("write Codex config.toml %s: %w", path, err)
 	}
 	fmt.Fprintf(output, "已移除 Codex config.toml 内联 hooks：%s\n", path)
@@ -179,16 +199,14 @@ func installJSON(path string, additions map[string]any, provider string, output 
 			return err
 		}
 	}
-	if err := backupExisting(path, output); err != nil {
-		return err
-	}
+
 	data, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		fmt.Fprintf(output, "生成 %s 配置失败。\n", provider)
 		return err
 	}
 	data = append(data, '\n')
-	if err := os.WriteFile(path, data, 0600); err != nil {
+	if err := writeProviderConfig(path, data); err != nil {
 		fmt.Fprintf(output, "写入配置失败：%s。\n", path)
 		return err
 	}
@@ -205,7 +223,7 @@ func backupExisting(path string, output io.Writer) error {
 		return err
 	}
 	backup := path + ".agentmate-" + time.Now().Format("20060102-150405.000000000") + ".bak"
-	if err := os.WriteFile(backup, data, 0600); err != nil {
+	if err := securestore.WriteBytes(backup, data); err != nil {
 		fmt.Fprintf(output, "创建配置备份失败：%s。\n", backup)
 		return err
 	}
@@ -282,4 +300,24 @@ func shellQuote(value string) string { return "'" + strings.ReplaceAll(value, "'
 // handler 生成一条异步 command hook。timeout 单位是秒，超时后 agent 不再等待这条命令。
 func handler(command string) map[string]any {
 	return map[string]any{"hooks": []any{map[string]any{"type": "command", "command": command, "async": true, "timeout": 2}}}
+}
+
+func isWindowsStatusLine(command, executable string) bool {
+	return runtime.GOOS == "windows" && commandline.IsInvocation(command, executable, "statusline")
+}
+
+func writeProviderConfig(path string, data []byte) error {
+	// securestore writes a protected backup and commits a synced sibling temporary file.
+	dir := filepath.Dir(path)
+	if err := securestore.Protect(dir, true); err != nil {
+		return err
+	}
+	if _, err := os.Lstat(path); err == nil {
+		if err = securestore.Check(path); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	return securestore.WriteBytes(path, data)
 }

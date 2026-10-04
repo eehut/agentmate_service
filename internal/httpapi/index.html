@@ -94,7 +94,7 @@
     .device-card { background: var(--card); border: 1px solid var(--line); padding: 18px; box-shadow: 3px 3px 0 #b9cccf80; }
     .device-card h3 { margin: 0 0 8px; font-size: 18px; }
     .device-card p { margin: 5px 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
-    .device-card button, .device-dialog button { padding: 7px 10px; border: 1px solid var(--teal); background: white; color: var(--teal); cursor: pointer; font: inherit; }
+    .device-card button, .device-dialog button { padding: 7px 10px; border: 1px solid var(--teal); background: white; color: var(--teal); cursor: pointer; font: inherit; white-space: nowrap; }
     .device-card button { margin-top: 10px; }
     .device-dialog button:disabled { opacity: .5; cursor: wait; }
     .device-dialog { width: min(440px, calc(100% - 30px)); max-height: calc(100% - 30px); padding: 22px; border: 1px solid var(--ink); background: var(--card); color: var(--ink); box-shadow: 8px 8px 0 #182d3740; }
@@ -102,16 +102,18 @@
     .server-actions button, #access-export { padding:7px 10px; font:inherit; color:var(--teal); background:white; border:1px solid var(--teal); cursor:pointer; }
     .server-edit { display:grid; gap:12px; }
     .server-edit label { display:grid; gap:6px; font-size:13px; }
+    .server-edit .checkbox-label { display:flex; align-items:center; gap:8px; }
     .server-edit input { width:100%; padding:8px; border:1px solid var(--line); font:inherit; }
     .server-edit input[type=checkbox] { width:auto; }
+    .server-edit button[type=submit] { justify-self:end; }
     #access-data { width:100%; min-height:130px; padding:12px; font:12px monospace; }
     .device-dialog::backdrop { background: #182d3799; }
     .device-dialog header { display: flex; justify-content: space-between; align-items: start; gap: 15px; margin-bottom: 18px; }
     .device-dialog h2 { margin: 0; font-size: 20px; }
     .device-dialog p { color: var(--muted); font-size: 13px; }
-    .device-dialog form { display: flex; align-items: end; gap: 10px; margin-top: 15px; }
-    .device-dialog label { display: grid; flex: 1; gap: 6px; font-size: 13px; }
-    .device-dialog input, .device-dialog select { width: 100%; padding: 8px; border: 1px solid var(--line); background: white; color: var(--ink); font: inherit; }
+    .device-dialog form[data-setting] { display: flex; align-items: end; gap: 10px; margin-top: 15px; }
+    .device-dialog label { display: grid; flex: 1; min-width: 0; gap: 6px; font-size: 13px; }
+    .device-dialog input, .device-dialog select { width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--line); background: white; color: var(--ink); font: inherit; }
     .device-dialog .result { min-height: 20px; margin-bottom: 0; }
     footer { margin-top: 30px; color: var(--muted); font-size: 11px; }
     /* 单列布局（会话卡片只剩一列）时进入聚焦模式：
@@ -146,12 +148,13 @@
       </div>
     </header>
 
-    <section id="server-panel" hidden aria-labelledby="server-panel-title">
+    <section id="server-panel" aria-labelledby="server-panel-title">
       <div class="section-head"><h2 id="server-panel-title">服务端连接</h2><span class="sync" id="server-panel-status"></span></div>
       <p class="notice" id="server-notice" hidden></p>
       <div class="device-grid" id="server-list"></div>
-      <div class="server-actions"><button id="server-add" type="button" hidden>添加服务端</button><button id="access-export" type="button" hidden>查看代理接入信息</button><button id="access-copy" type="button" hidden>复制接入信息</button></div>
-      <div id="access-container" hidden><p>代理使用本机可达的 HTTPS 地址（默认端口 8766）。下面的令牌和证书指纹仅用于配置代理，请妥善保管。</p><textarea id="access-data" readonly aria-label="代理接入信息"></textarea></div>
+      <h3>订阅客户端</h3><div class="device-grid" id="client-list"></div>
+      <div class="server-actions"><button id="server-add" type="button" hidden>添加远程来源</button><button id="access-export" type="button" hidden>查看节点接入信息</button><button id="access-copy" type="button" hidden>复制接入信息</button></div>
+      <div id="access-container" hidden><p>其他节点使用本机可达的 HTTPS 地址（默认端口 8766）。下面的令牌和证书指纹仅用于配置远程来源，请妥善保管。</p><textarea id="access-data" readonly aria-label="节点接入信息"></textarea></div>
     </section>
     <section class="overview" aria-label="会话概览">
       <div class="total"><strong class="total-number" id="total">—</strong><span class="total-label">个已识别会话</span></div>
@@ -181,14 +184,15 @@
     <footer>会话仅保存在当前进程中，连接配置保存到本机 · 每 2 秒自动更新</footer>
   </main>
   <dialog class="device-dialog" id="server-dialog" aria-labelledby="server-dialog-title">
-    <header><h2 id="server-dialog-title">服务端配置</h2><button id="server-dialog-close" type="button">关闭</button></header>
+    <header><h2 id="server-dialog-title">远程来源配置</h2><button id="server-dialog-close" type="button">关闭</button></header>
     <form class="server-edit" id="server-form">
       <input name="id" type="hidden">
-      <label>名称<input name="name" maxlength="128" required></label>
+      <label>主机短名<input name="name" minlength="3" maxlength="8" pattern="[A-Za-z0-9_]{3,8}" placeholder="WSL / SERVER01" required></label>
+      <label class="checkbox-label"><input name="enabled" type="checkbox" checked>启用来源</label>
       <label>HTTPS 地址<input name="url" type="url" placeholder="https://127.0.0.1:8766" required></label>
       <label>访问令牌<input name="token" type="password" autocomplete="new-password" placeholder="已有令牌时留空保留"></label>
       <label>证书 SHA-256 指纹<input name="fingerprint" minlength="64" maxlength="64"></label>
-      <p>未填写令牌和指纹时先保存地址，完善配置后自动连接。</p>
+      <p>名称为 3–8 个字母、数字或下划线，保存时转大写；LOCAL 为本地保留名称。</p>
       <button type="submit">保存</button>
     </form>
     <p id="server-form-result" role="status"></p>
@@ -298,7 +302,7 @@
           card.append(text("h3", "", `${device.model || "AgentMate"} · ${device.device_id.slice(-8)}`));
           card.append(text("p", "", `${deviceStates[device.state] || device.state} · 固件 ${device.firmware || "未知"} · 会话槽 ${device.max_sessions ?? "?"}`));
           card.append(text("p", "", `端口 ${device.port} · 最近心跳 ${dateText(device.last_heartbeat_at)}`));
-          card.append(text("p", "", device.connection_type === "proxy" ? `代理 ${device.proxy_name || device.proxy_id.slice(-8)} · ${device.active ? "当前来源" : "当前使用其他服务端"}` : "本机 USB 直连"));
+          card.append(text("p", "", "本机 USB 直连"));
           if (device.error) card.append(text("p", "", `详情：${device.error}`));
           if (device.state === "online" && device.can_configure !== false) {
             const button = text("button", "", "配置设备");
@@ -339,7 +343,6 @@
         try {
           const response = await fetch(`${deviceDialog.dataset.actionPath}/show-info`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({seconds})});
           if (!response.ok) throw new Error(await response.text());
-          await waitOperation(response);
           if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = seconds ? "已请求显示设备信息，设备将在 10 秒后恢复。" : "已请求关闭设备信息。";
         } catch (error) {
           if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = `操作失败：${error.message}`;
@@ -360,7 +363,6 @@
           const body = {[form.dataset.setting]: Number(form.elements.value.value)};
           const response = await fetch(`${deviceDialog.dataset.actionPath}/settings`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
           if (!response.ok) throw new Error(await response.text());
-          await waitOperation(response);
           if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = "已提交，设备正在应用设置。";
         } catch (error) {
           if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = `设置失败：${error.message}`;
@@ -392,6 +394,7 @@
         const status = text("div", "status-stack", "");
         status.append(text("span", "status", labels[session.state] || session.state || "未知状态"));
         top.append(providerBadge(session.provider), status);
+        top.append(text("span", "status", `${session.host_label || "LOCAL"}*${session.session_short_name || "—"}`));
         el.append(top, text("h3", "project", projectName(session)), text("p", "session-id", session.session_id || "—"));
         const details = text("div", "details", "");
         addDetail(details, "目录", session.cwd);
@@ -411,8 +414,19 @@
         el.append(details);
         return el;
       }
+      let latestStatus = null;
+      let hostFilter = "";
+      const sourceFilter = document.createElement("select"); sourceFilter.setAttribute("aria-label", "筛选会话来源");
+      byId("sessions").before(sourceFilter);
+      sourceFilter.addEventListener("change", () => {hostFilter = sourceFilter.value; if (latestStatus) render(latestStatus);});
       function render(data) {
-        const sessions = Array.isArray(data.sessions) ? [...data.sessions] : [];
+        latestStatus = data;
+        const all = Array.isArray(data.sessions) ? data.sessions : [];
+        const hosts = [...new Set(all.map(item => item.host_label || "LOCAL"))].sort();
+        sourceFilter.replaceChildren(...["",...hosts].map(host => {const option = document.createElement("option"); option.value = host; option.textContent = host || "全部来源"; return option;}));
+        if (!hosts.includes(hostFilter)) hostFilter = ""; sourceFilter.value = hostFilter;
+        const sessions = all.filter(item => !hostFilter || item.host_label === hostFilter);
+
         sessions.sort((a, b) => sessionRank(a) - sessionRank(b) ||
           Date.parse(b.last_event_at || 0) - Date.parse(a.last_event_at || 0) ||
           `${a.provider}:${a.session_id}`.localeCompare(`${b.provider}:${b.session_id}`));
@@ -432,55 +446,50 @@
       let runtime = null;
       const serverDialog = byId("server-dialog");
       const serverForm = byId("server-form");
-      const serverLabels = {online:"已连接", connecting:"连接中", offline:"离线", error:"连接异常", unconfigured:"待完善配置"};
+      const serverLabels = {disabled:"已停用", authentication_failed:"认证失败", version_mismatch:"版本不匹配", online:"已连接", connecting:"连接中", offline:"离线", error:"连接异常", unconfigured:"待完善配置"};
       function renderRuntime(data) {
         runtime = data;
-        const isProxy = data.mode === "proxy";
-        const entries = isProxy ? data.servers || [] : data.proxies || [];
-        byId("server-panel").hidden = !isProxy && !data.proxy_enabled;
-        byId("server-panel-title").textContent = isProxy ? "服务端连接" : "已注册代理";
-        byId("server-add").hidden = !isProxy;
-        byId("access-export").hidden = isProxy || !data.proxy_enabled;
-        byId("server-panel-status").textContent = isProxy ? `${entries.length} 个服务端` : `${entries.length} 个代理`;
-        document.querySelector(".subtitle").textContent = isProxy ? "管理本机设备，查看当前所选服务端的 Agent 会话。" : "查看本机 Agent 会话及直连、代理设备。";
+        const entries = data.sources || [];
+        byId("server-panel-title").textContent = "来源管理";
+        byId("server-add").hidden = false;
+        byId("server-panel-status").textContent = `${entries.filter(item => item.enabled).length} / ${entries.length} 个远程来源启用`;
+        byId("access-export").hidden = !data.remote_enabled;
+        document.querySelector(".subtitle").textContent = "查看本地与远程 Agent 会话，管理本机设备。";
+        const local = text("article", "device-card", "");
+        local.append(text("h3", "", "LOCAL · 本地来源"), text("p", "", "本地 hook 接口始终开启"));
+        for (const provider of data.local?.providers || []) local.append(text("p", "", `${provider.name} · ${provider.detected ? "已检测到" : "未检测到"} · ${provider.hooks_installed ? "hooks 已配置" : "hooks 未配置"}`));
+        if (data.local?.last_report_at) local.append(text("p", "", `最后上报 ${dateText(data.local.last_report_at)}`));
         const cards = entries.map(entry => {
           const card = text("article", "device-card", "");
-          card.append(text("h3", "", entry.name || "AgentMate"));
-          card.append(text("p", "", isProxy ? `${serverLabels[entry.state] || entry.state} · ${entry.selected ? "当前来源" : "待选来源"}` : `${entry.online ? "在线" : "离线"} · ${entry.active ? "当前来源" : "当前使用其他服务端"}`));
-          if (entry.url) card.append(text("p", "", entry.url));
+          card.append(text("h3", "", entry.name),text("p", "", serverLabels[entry.state] || entry.state),text("p", "", entry.url));
+          if (entry.last_seen) card.append(text("p", "", `最近通信 ${dateText(entry.last_seen)}`));
           if (entry.error) card.append(text("p", "", entry.error));
-          if (isProxy) {
-            const actions = text("div", "server-actions", "");
-            if (entries.length > 1) {
-              const select = text("button", "", entry.selected ? "已选中" : "选择");
-              select.type = "button"; select.disabled = entry.selected;
-              select.addEventListener("click", async () => { select.disabled = true; try { const response = await fetch("/v1/proxy-selection", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:entry.id})}); if (!response.ok) throw new Error(await response.text()); renderRuntime(await response.json()); await refresh(); } catch(error) { showServerError(error.message); select.disabled = false; } });
-              actions.append(select);
-            }
-            const edit = text("button", "", "编辑"); edit.type = "button"; edit.addEventListener("click", () => editServer(entry.id));
-            const remove = text("button", "", "删除"); remove.type = "button";
-            remove.addEventListener("click", async () => {
-              const config = {...runtime.config, servers:runtime.config.servers.filter(item => item.id !== entry.id)};
-              if (config.selected === entry.id) config.selected = "";
-              try { await saveServers(config); } catch(error) { showServerError(error.message); }
-            });
-            actions.append(edit, remove); card.append(actions);
-          } else card.append(text("p", "", `${(entry.devices || []).length} 台设备 · 最近报告 ${dateText(entry.last_seen)}`));
-          return card;
+          const actions = text("div", "server-actions", "");
+          const toggle = text("label", "", "启用 ");
+          const checkbox = document.createElement("input"); checkbox.type = "checkbox"; checkbox.checked = entry.enabled;
+          checkbox.addEventListener("change", async () => { checkbox.disabled = true; try { await sourceRequest("PATCH", entry.id, {enabled:checkbox.checked}); } catch(error) { checkbox.checked = entry.enabled; showServerError(error.message); } finally {checkbox.disabled = false;} });
+          toggle.append(checkbox);
+          const edit = text("button", "", "编辑"); edit.type = "button"; edit.addEventListener("click", () => editServer(entry.id));
+          const remove = text("button", "", "删除"); remove.type = "button"; remove.addEventListener("click", async () => {try {await sourceRequest("DELETE",entry.id);} catch(error) {showServerError(error.message);} });
+          actions.append(toggle, edit, remove); card.append(actions); return card;
         });
-        if (!cards.length) cards.push(text("p", "usage-reset", isProxy ? "添加服务端地址，配置访问令牌和证书指纹后即可连接。" : "尚无代理注册。"));
-        byId("server-list").replaceChildren(...cards);
+        byId("server-list").replaceChildren(local,...cards);
+        const clients = (data.clients || []).map(entry => {const card = text("article","device-card",""); card.append(text("h3","",entry.name || "AgentMate"),text("p","",`${entry.online ? "在线" : "离线"} · ${entry.active ? "正在使用本机来源" : "未启用本机来源"}`),text("p","",`最近通信 ${dateText(entry.last_seen)}`));return card;});
+        byId("client-list").replaceChildren(...(clients.length ? clients : [text("p","usage-reset","暂无订阅客户端")]));
       }
       function showServerError(message) { byId("server-notice").hidden = false; byId("server-notice").textContent = message; }
-      async function saveServers(config) {
-        const response = await fetch("/v1/proxy-config", {method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(config)});
+      async function sourceRequest(method, id = "", entry) {
+        const response = await fetch("/v1/sources" + (id ? "/" + encodeURIComponent(id) : ""), {method,headers:{"Content-Type":"application/json"},...(entry ? {body:JSON.stringify(entry)} : {})});
         if (!response.ok) throw new Error(await response.text());
-        renderRuntime(await response.json()); byId("server-notice").hidden = true;
+        const fresh = await fetch("/v1/runtime", {cache:"no-store"});
+        if (!fresh.ok) throw new Error("无法更新节点状态");
+        renderRuntime(await fresh.json()); byId("server-notice").hidden = true; await refresh();
       }
       function editServer(id) {
-        const config = runtime.config.servers.find(item => item.id === id) || {};
+        const config = runtime.config.sources.find(item => item.id === id) || {};
         serverForm.reset();
         for (const key of ["id", "name", "url", "fingerprint"]) serverForm.elements[key].value = config[key] || "";
+        serverForm.elements.enabled.checked = config.enabled ?? true;
         byId("server-form-result").textContent = ""; serverDialog.showModal();
       }
       byId("server-add").addEventListener("click", () => editServer(""));
@@ -488,12 +497,12 @@
       serverForm.addEventListener("submit", async event => {
         event.preventDefault();
         const entry = {}; for (const key of ["id", "name", "url", "token", "fingerprint"]) entry[key] = serverForm.elements[key].value.trim();
-        const servers = runtime.config.servers.filter(item => !entry.id || item.id !== entry.id); servers.push(entry);
+        const id = entry.id; delete entry.id; entry.enabled = serverForm.elements.enabled.checked;
         const submit = serverForm.querySelector("button[type=submit]"); submit.disabled = true;
-        try { await saveServers({...runtime.config, servers}); serverDialog.close(); } catch(error) { byId("server-form-result").textContent = error.message; } finally { submit.disabled = false; }
+        try { await sourceRequest(id ? "PATCH" : "POST", id, entry); serverDialog.close(); } catch(error) { byId("server-form-result").textContent = error.message; } finally { submit.disabled = false; }
       });
       byId("access-export").addEventListener("click", async () => {
-        try { const response = await fetch("/v1/proxy-access/export", {method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}); if (!response.ok) throw new Error(await response.text()); byId("access-data").value = JSON.stringify(await response.json(), null, 2); byId("access-container").hidden = false; byId("access-copy").hidden = false; } catch(error) { showServerError(error.message); }
+        try { const response = await fetch("/v1/access/export", {method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}); if (!response.ok) throw new Error(await response.text()); byId("access-data").value = JSON.stringify(await response.json(), null, 2); byId("access-container").hidden = false; byId("access-copy").hidden = false; } catch(error) { showServerError(error.message); }
       });
       byId("access-copy").addEventListener("click", async () => {
         const data = byId("access-data");
@@ -505,17 +514,6 @@
           showServerError("请复制已选中的接入信息。");
         }
       });
-      async function waitOperation(response) {
-        const body = await response.text(); if (!body) return;
-        const operation = JSON.parse(body); if (!operation.id) return;
-        for (let attempt = 0; attempt < 24; attempt++) {
-          await new Promise(resolve => setTimeout(resolve, 500));
-          const result = await fetch(`/v1/device-operations/${operation.id}`, {cache:"no-store"});
-          if (!result.ok) throw new Error("无法读取操作结果");
-          const status = await result.json(); if (status.state === "succeeded") return; if (status.state === "failed") throw new Error(status.error || "设备操作失败");
-        }
-        throw new Error("设备操作结果等待超时");
-      }
       let pending = false;
       let hasData = false;
       async function refresh() {
@@ -541,15 +539,7 @@
           byId("connection-text").textContent = "实时连接";
           byId("sync").textContent = `更新于 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
           byId("notice").hidden = true;
-          if (runtime?.mode === "proxy") {
-            const selected = runtime.servers.find(item => item.selected);
-            if (!selected || selected.state !== "online") {
-              byId("connection").dataset.state = "offline";
-              byId("connection-text").textContent = selected ? (serverLabels[selected.state] || "服务端离线") : "请选择服务端";
-              byId("notice").textContent = selected ? "当前服务端未连接。设备配置仍可使用，正在等待连接恢复。" : "从服务端列表选择一个来源，设备与会话面板将显示它的状态。";
-              byId("notice").hidden = false;
-            }
-          }
+
         } catch (_) {
           byId("connection").dataset.state = "offline";
           byId("connection-text").textContent = "连接中断";
