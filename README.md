@@ -6,6 +6,8 @@ Provider 行为集中在 `internal/adapter`：`CodexAdapter` 与 `ClaudeAdapter`
 
 ## 构建
 
+三平台预编译发布包与对应安装说明见 [release](release/README.md)。运行 `./release/build.sh` 可生成 macOS、Linux、Windows 的 amd64／arm64 发布包；**Windows 只支持安装为代理模式**。
+
 ```bash
 go build -buildvcs=false -o agentmate ./cmd/agentmate
 ```
