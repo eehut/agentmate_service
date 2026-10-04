@@ -73,6 +73,8 @@ type ContextUsage struct {
 
 // Session 是某个 provider 下一次会话的当前快照。
 type Session struct {
+	// SourceID namespaces remote projection identities; it is not a hook field.
+	SourceID       string        `json:"-"`
 	Provider       string        `json:"provider"`
 	SessionID      string        `json:"session_id"`
 	CWD            string        `json:"cwd,omitempty"`

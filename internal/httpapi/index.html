@@ -98,6 +98,13 @@
     .device-card button { margin-top: 10px; }
     .device-dialog button:disabled { opacity: .5; cursor: wait; }
     .device-dialog { width: min(440px, calc(100% - 30px)); max-height: calc(100% - 30px); padding: 22px; border: 1px solid var(--ink); background: var(--card); color: var(--ink); box-shadow: 8px 8px 0 #182d3740; }
+    .server-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+    .server-actions button, #access-export { padding:7px 10px; font:inherit; color:var(--teal); background:white; border:1px solid var(--teal); cursor:pointer; }
+    .server-edit { display:grid; gap:12px; }
+    .server-edit label { display:grid; gap:6px; font-size:13px; }
+    .server-edit input { width:100%; padding:8px; border:1px solid var(--line); font:inherit; }
+    .server-edit input[type=checkbox] { width:auto; }
+    #access-data { width:100%; min-height:130px; padding:12px; font:12px monospace; }
     .device-dialog::backdrop { background: #182d3799; }
     .device-dialog header { display: flex; justify-content: space-between; align-items: start; gap: 15px; margin-bottom: 18px; }
     .device-dialog h2 { margin: 0; font-size: 20px; }
@@ -139,6 +146,13 @@
       </div>
     </header>
 
+    <section id="server-panel" hidden aria-labelledby="server-panel-title">
+      <div class="section-head"><h2 id="server-panel-title">服务端连接</h2><span class="sync" id="server-panel-status"></span></div>
+      <p class="notice" id="server-notice" hidden></p>
+      <div class="device-grid" id="server-list"></div>
+      <div class="server-actions"><button id="server-add" type="button" hidden>添加服务端</button><button id="access-export" type="button" hidden>查看代理接入信息</button><button id="access-copy" type="button" hidden>复制接入信息</button></div>
+      <div id="access-container" hidden><p>代理使用本机可达的 HTTPS 地址（默认端口 8766）。下面的令牌和证书指纹仅用于配置代理，请妥善保管。</p><textarea id="access-data" readonly aria-label="代理接入信息"></textarea></div>
+    </section>
     <section class="overview" aria-label="会话概览">
       <div class="total"><strong class="total-number" id="total">—</strong><span class="total-label">个已识别会话</span></div>
       <div class="summary" id="summary"></div>
@@ -164,8 +178,21 @@
         <p>启动 Codex 或 Claude Code 后，会话会显示在这里。</p>
       </div>
     </section>
-    <footer>数据仅保存在当前 AgentMate 进程中 · 每 2 秒自动更新</footer>
+    <footer>会话仅保存在当前进程中，连接配置保存到本机 · 每 2 秒自动更新</footer>
   </main>
+  <dialog class="device-dialog" id="server-dialog" aria-labelledby="server-dialog-title">
+    <header><h2 id="server-dialog-title">服务端配置</h2><button id="server-dialog-close" type="button">关闭</button></header>
+    <form class="server-edit" id="server-form">
+      <input name="id" type="hidden">
+      <label>名称<input name="name" maxlength="128" required></label>
+      <label>HTTPS 地址<input name="url" type="url" placeholder="https://127.0.0.1:8766" required></label>
+      <label>访问令牌<input name="token" type="password" autocomplete="new-password" placeholder="已有令牌时留空保留"></label>
+      <label>证书 SHA-256 指纹<input name="fingerprint" minlength="64" maxlength="64"></label>
+      <p>未填写令牌和指纹时先保存地址，完善配置后自动连接。</p>
+      <button type="submit">保存</button>
+    </form>
+    <p id="server-form-result" role="status"></p>
+  </dialog>
   <dialog class="device-dialog" id="device-dialog" aria-labelledby="device-dialog-title">
     <header>
       <h2 id="device-dialog-title">设备配置</h2>
@@ -271,11 +298,12 @@
           card.append(text("h3", "", `${device.model || "AgentMate"} · ${device.device_id.slice(-8)}`));
           card.append(text("p", "", `${deviceStates[device.state] || device.state} · 固件 ${device.firmware || "未知"} · 会话槽 ${device.max_sessions ?? "?"}`));
           card.append(text("p", "", `端口 ${device.port} · 最近心跳 ${dateText(device.last_heartbeat_at)}`));
+          card.append(text("p", "", device.connection_type === "proxy" ? `代理 ${device.proxy_name || device.proxy_id.slice(-8)} · ${device.active ? "当前来源" : "当前使用其他服务端"}` : "本机 USB 直连"));
           if (device.error) card.append(text("p", "", `详情：${device.error}`));
-          if (device.state === "online") {
+          if (device.state === "online" && device.can_configure !== false) {
             const button = text("button", "", "配置设备");
             button.type = "button";
-            button.dataset.deviceId = device.device_id;
+            button.dataset.deviceId = device.key || device.device_id;
             card.append(button);
           }
           cards.push(card);
@@ -289,9 +317,10 @@
       byId("devices").addEventListener("click", event => {
         const button = event.target.closest("button[data-device-id]");
         if (!button) return;
-        const device = currentDevices.find(item => item.device_id === button.dataset.deviceId);
+        const device = currentDevices.find(item => (item.key || item.device_id) === button.dataset.deviceId);
         if (!device || device.state !== "online") return;
-        deviceDialog.dataset.deviceId = device.device_id;
+        deviceDialog.dataset.deviceId = device.key || device.device_id;
+        deviceDialog.dataset.actionPath = device.action_path || `/v1/devices/${device.device_id}`;
         byId("device-dialog-device").textContent = `${device.model || "AgentMate"} · ${device.device_id.slice(-8)}`;
         deviceDialogResult.textContent = "";
         for (const form of deviceDialog.querySelectorAll("form")) {
@@ -308,8 +337,9 @@
         button.disabled = true;
         deviceDialogResult.textContent = "正在提交…";
         try {
-          const response = await fetch(`/v1/devices/${id}/show-info`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({seconds})});
+          const response = await fetch(`${deviceDialog.dataset.actionPath}/show-info`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({seconds})});
           if (!response.ok) throw new Error(await response.text());
+          await waitOperation(response);
           if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = seconds ? "已请求显示设备信息，设备将在 10 秒后恢复。" : "已请求关闭设备信息。";
         } catch (error) {
           if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = `操作失败：${error.message}`;
@@ -328,8 +358,9 @@
         deviceDialogResult.textContent = "正在提交…";
         try {
           const body = {[form.dataset.setting]: Number(form.elements.value.value)};
-          const response = await fetch(`/v1/devices/${id}/settings`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+          const response = await fetch(`${deviceDialog.dataset.actionPath}/settings`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
           if (!response.ok) throw new Error(await response.text());
+          await waitOperation(response);
           if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = "已提交，设备正在应用设置。";
         } catch (error) {
           if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = `设置失败：${error.message}`;
@@ -398,6 +429,93 @@
         byId("sessions").replaceChildren(...sessions.map(card));
         byId("empty").hidden = sessions.length !== 0;
       }
+      let runtime = null;
+      const serverDialog = byId("server-dialog");
+      const serverForm = byId("server-form");
+      const serverLabels = {online:"已连接", connecting:"连接中", offline:"离线", error:"连接异常", unconfigured:"待完善配置"};
+      function renderRuntime(data) {
+        runtime = data;
+        const isProxy = data.mode === "proxy";
+        const entries = isProxy ? data.servers || [] : data.proxies || [];
+        byId("server-panel").hidden = !isProxy && !data.proxy_enabled;
+        byId("server-panel-title").textContent = isProxy ? "服务端连接" : "已注册代理";
+        byId("server-add").hidden = !isProxy;
+        byId("access-export").hidden = isProxy || !data.proxy_enabled;
+        byId("server-panel-status").textContent = isProxy ? `${entries.length} 个服务端` : `${entries.length} 个代理`;
+        document.querySelector(".subtitle").textContent = isProxy ? "管理本机设备，查看当前所选服务端的 Agent 会话。" : "查看本机 Agent 会话及直连、代理设备。";
+        const cards = entries.map(entry => {
+          const card = text("article", "device-card", "");
+          card.append(text("h3", "", entry.name || "AgentMate"));
+          card.append(text("p", "", isProxy ? `${serverLabels[entry.state] || entry.state} · ${entry.selected ? "当前来源" : "待选来源"}` : `${entry.online ? "在线" : "离线"} · ${entry.active ? "当前来源" : "当前使用其他服务端"}`));
+          if (entry.url) card.append(text("p", "", entry.url));
+          if (entry.error) card.append(text("p", "", entry.error));
+          if (isProxy) {
+            const actions = text("div", "server-actions", "");
+            if (entries.length > 1) {
+              const select = text("button", "", entry.selected ? "已选中" : "选择");
+              select.type = "button"; select.disabled = entry.selected;
+              select.addEventListener("click", async () => { select.disabled = true; try { const response = await fetch("/v1/proxy-selection", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({id:entry.id})}); if (!response.ok) throw new Error(await response.text()); renderRuntime(await response.json()); await refresh(); } catch(error) { showServerError(error.message); select.disabled = false; } });
+              actions.append(select);
+            }
+            const edit = text("button", "", "编辑"); edit.type = "button"; edit.addEventListener("click", () => editServer(entry.id));
+            const remove = text("button", "", "删除"); remove.type = "button";
+            remove.addEventListener("click", async () => {
+              const config = {...runtime.config, servers:runtime.config.servers.filter(item => item.id !== entry.id)};
+              if (config.selected === entry.id) config.selected = "";
+              try { await saveServers(config); } catch(error) { showServerError(error.message); }
+            });
+            actions.append(edit, remove); card.append(actions);
+          } else card.append(text("p", "", `${(entry.devices || []).length} 台设备 · 最近报告 ${dateText(entry.last_seen)}`));
+          return card;
+        });
+        if (!cards.length) cards.push(text("p", "usage-reset", isProxy ? "添加服务端地址，配置访问令牌和证书指纹后即可连接。" : "尚无代理注册。"));
+        byId("server-list").replaceChildren(...cards);
+      }
+      function showServerError(message) { byId("server-notice").hidden = false; byId("server-notice").textContent = message; }
+      async function saveServers(config) {
+        const response = await fetch("/v1/proxy-config", {method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(config)});
+        if (!response.ok) throw new Error(await response.text());
+        renderRuntime(await response.json()); byId("server-notice").hidden = true;
+      }
+      function editServer(id) {
+        const config = runtime.config.servers.find(item => item.id === id) || {};
+        serverForm.reset();
+        for (const key of ["id", "name", "url", "fingerprint"]) serverForm.elements[key].value = config[key] || "";
+        byId("server-form-result").textContent = ""; serverDialog.showModal();
+      }
+      byId("server-add").addEventListener("click", () => editServer(""));
+      byId("server-dialog-close").addEventListener("click", () => serverDialog.close());
+      serverForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        const entry = {}; for (const key of ["id", "name", "url", "token", "fingerprint"]) entry[key] = serverForm.elements[key].value.trim();
+        const servers = runtime.config.servers.filter(item => !entry.id || item.id !== entry.id); servers.push(entry);
+        const submit = serverForm.querySelector("button[type=submit]"); submit.disabled = true;
+        try { await saveServers({...runtime.config, servers}); serverDialog.close(); } catch(error) { byId("server-form-result").textContent = error.message; } finally { submit.disabled = false; }
+      });
+      byId("access-export").addEventListener("click", async () => {
+        try { const response = await fetch("/v1/proxy-access/export", {method:"POST",headers:{"Content-Type":"application/json"},body:"{}"}); if (!response.ok) throw new Error(await response.text()); byId("access-data").value = JSON.stringify(await response.json(), null, 2); byId("access-container").hidden = false; byId("access-copy").hidden = false; } catch(error) { showServerError(error.message); }
+      });
+      byId("access-copy").addEventListener("click", async () => {
+        const data = byId("access-data");
+        try {
+          await navigator.clipboard.writeText(data.value);
+          byId("access-copy").textContent = "已复制";
+        } catch (_) {
+          data.focus(); data.select();
+          showServerError("请复制已选中的接入信息。");
+        }
+      });
+      async function waitOperation(response) {
+        const body = await response.text(); if (!body) return;
+        const operation = JSON.parse(body); if (!operation.id) return;
+        for (let attempt = 0; attempt < 24; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 500));
+          const result = await fetch(`/v1/device-operations/${operation.id}`, {cache:"no-store"});
+          if (!result.ok) throw new Error("无法读取操作结果");
+          const status = await result.json(); if (status.state === "succeeded") return; if (status.state === "failed") throw new Error(status.error || "设备操作失败");
+        }
+        throw new Error("设备操作结果等待超时");
+      }
       let pending = false;
       let hasData = false;
       async function refresh() {
@@ -416,11 +534,22 @@
             renderUsage(null);
           }
           await refreshDevices();
+          const runtimeResponse = await fetch("/v1/runtime", {cache:"no-store"});
+          if (runtimeResponse.ok) renderRuntime(await runtimeResponse.json());
           hasData = true;
           byId("connection").dataset.state = "online";
           byId("connection-text").textContent = "实时连接";
           byId("sync").textContent = `更新于 ${new Date().toLocaleTimeString("zh-CN", { hour12: false })}`;
           byId("notice").hidden = true;
+          if (runtime?.mode === "proxy") {
+            const selected = runtime.servers.find(item => item.selected);
+            if (!selected || selected.state !== "online") {
+              byId("connection").dataset.state = "offline";
+              byId("connection-text").textContent = selected ? (serverLabels[selected.state] || "服务端离线") : "请选择服务端";
+              byId("notice").textContent = selected ? "当前服务端未连接。设备配置仍可使用，正在等待连接恢复。" : "从服务端列表选择一个来源，设备与会话面板将显示它的状态。";
+              byId("notice").hidden = false;
+            }
+          }
         } catch (_) {
           byId("connection").dataset.state = "offline";
           byId("connection-text").textContent = "连接中断";

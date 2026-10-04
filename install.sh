@@ -3,11 +3,12 @@ set -eu
 
 usage() {
 	cat <<EOF
-用法：$0 [-F|--replace-hooks] [AGENTMATE_BINARY]
+用法：$0 [--mode daemon|proxy] [-F|--replace-hooks] [AGENTMATE_BINARY]
 
 AGENTMATE_BINARY 默认为脚本所在目录下的 agentmate。
 安装后配置用户级登录自启动并立即启动服务。
 
+  --mode daemon|proxy       安装模式，默认 daemon；proxy 不配置 hooks
   -F, --replace-hooks  替换现有 hooks，而不是合并
   -h, --help           显示此帮助
 EOF
@@ -22,9 +23,15 @@ step() {
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 source_binary=$script_dir/agentmate
 replace_hooks=false
+mode=daemon
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
+		--mode)
+			[ "$#" -ge 2 ] || { printf '%s\n' '--mode requires daemon or proxy' >&2; exit 2; }
+			mode=$2
+			shift 2
+			;;
 		-F|--replace-hooks)
 			replace_hooks=true
 			shift
@@ -63,6 +70,7 @@ if [ "$#" -gt 0 ]; then
 	fi
 	source_binary=$1
 fi
+case "$mode" in daemon|proxy) ;; *) printf '%s\n' 'mode must be daemon or proxy' >&2; exit 2;; esac
 os_name=$(uname -s)
 os_arch=$(uname -m)
 
@@ -125,20 +133,29 @@ if ! install -m 0755 "$source_binary" "$temporary_binary" || ! mv -f "$temporary
 fi
 step '安装文件完成：%s（权限 0755）' "$target"
 
-step '%s' '开始检查并配置 Claude Code / Codex hooks。'
-if [ "$replace_hooks" = true ]; then
-	"$target" configure-hooks --replace-hooks
-else
-	"$target" configure-hooks
-fi
+if [ "$mode" = daemon ]; then
+	step '%s' '开始检查并配置 Claude Code / Codex hooks。'
+	if [ "$replace_hooks" = true ]; then
+		"$target" configure-hooks --replace-hooks
+	else
+		"$target" configure-hooks
+	fi
 
+fi
 step '%s' '开始配置用户级登录自启动并启动服务。'
-if "$target" configure-service; then
+configure_service() {
+	if [ "$mode" = proxy ]; then
+		"$target" configure-service --mode proxy
+	else
+		"$target" configure-service
+	fi
+}
+if configure_service; then
 	step '安装完成，用户级自启动已启用：%s' "$target"
 else
 	printf '%s\n' '自启动配置或启动失败；请查看上面的诊断与日志路径。' >&2
-	step '二进制与 hooks 已安装，自启动未完成：%s' "$target"
-	printf '可手动启动："%s" daemon\n' "$target"
-	printf '修复服务管理器后重试："%s" configure-service\n' "$target"
+	step '二进制已安装，自启动未完成：%s' "$target"
+	printf '可手动启动："%s" %s\n' "$target" "$mode"
+	printf '修复服务管理器后重试："%s" configure-service --mode %s\n' "$target" "$mode"
 fi
 printf '%s\n' '如需在终端直接运行 agentmate，请将 ~/.agentmate/bin 加入 PATH。'

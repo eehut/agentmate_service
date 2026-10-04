@@ -14,6 +14,7 @@ import (
 
 	"agentmate/internal/adapter"
 	"agentmate/internal/codexusage"
+	"agentmate/internal/model"
 	"agentmate/internal/service"
 )
 
@@ -31,58 +32,81 @@ type Status struct {
 }
 type job struct {
 	kind, setting string
+	done          chan error
+	guard         func() error
 	value         int
 }
 type connection struct {
-	mgr          *Manager
-	port         string
-	client       *atClient
-	status       Status
-	jobs         chan job
-	changes      chan service.Change
-	desired      map[string]projected
-	everSelected map[string]bool
-	syncID       uint64
-	lastUsage    string
-	lastPing     time.Time
-	lastTime     time.Time
-	lastAudit    time.Time
-	onlineSince  time.Time
-	pingFailures int
-	jobPending   bool
-	lastLocation *time.Location
-	lastOffset   int
+	mgr              *Manager
+	port             string
+	client           *atClient
+	status           Status
+	jobs             chan job
+	changes          chan service.Change
+	desired          map[string]projected
+	everSelected     map[string]bool
+	syncID           uint64
+	lastUsage        string
+	lastPing         time.Time
+	lastTime         time.Time
+	lastAudit        time.Time
+	onlineSince      time.Time
+	pingFailures     int
+	jobPending       bool
+	sourceGeneration string
+	lastLocation     *time.Location
+	lastOffset       int
 }
+type SessionSource interface {
+	Snapshot() model.Status
+	SubscribeChanges() <-chan service.Change
+}
+
 type usageSource interface {
 	Snapshot() codexusage.Snapshot
 }
 
 type Manager struct {
-	mu          sync.Mutex
-	logger      *slog.Logger
-	sessions    *service.Manager
-	usage       usageSource
-	epoch       string
-	ports       []string
-	byPort      map[string]*connection
-	byID        map[string]*connection
-	history     map[string]Status
-	sessionKeys map[string]string
-	nextKey     uint64
-	changes     <-chan service.Change
-	nextAttempt map[string]time.Time
-	attempts    map[string]int
-	syncIDs     map[string]uint64
-	usageIDs    map[string]uint64
-	location    func() *time.Location
+	mu            sync.Mutex
+	logger        *slog.Logger
+	sessions      SessionSource
+	usage         usageSource
+	epoch         string
+	ports         []string
+	byPort        map[string]*connection
+	byID          map[string]*connection
+	history       map[string]Status
+	sessionKeys   map[string]string
+	nextKey       uint64
+	changes       <-chan service.Change
+	cancelChanges func()
+	nextAttempt   map[string]time.Time
+	attempts      map[string]int
+	syncIDs       map[string]uint64
+	usageIDs      map[string]uint64
+	location      func() *time.Location
 }
 
-func New(sessions *service.Manager, usage *codexusage.Collector, logger *slog.Logger, ports []string) (*Manager, error) {
+func New(sessions SessionSource, usage usageSource, logger *slog.Logger, ports []string) (*Manager, error) {
 	epoch, err := randomHex(16)
 	if err != nil {
 		return nil, err
 	}
-	return &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]Status{}, sessionKeys: map[string]string{}, changes: sessions.SubscribeChanges(), nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}, nil
+	m := &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]Status{}, sessionKeys: map[string]string{}, nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}
+	m.subscribe()
+	return m, nil
+}
+func (m *Manager) subscribe() {
+	if m.cancelChanges != nil {
+		m.cancelChanges()
+	}
+	if source, ok := m.sessions.(interface {
+		Subscribe() (<-chan service.Change, func())
+	}); ok {
+		m.changes, m.cancelChanges = source.Subscribe()
+	} else {
+		m.changes = m.sessions.SubscribeChanges()
+	}
 }
 func (m *Manager) List() []Status {
 	m.mu.Lock()
@@ -167,6 +191,11 @@ func (m *Manager) ShowInfo(id string, seconds int) error {
 }
 
 func (m *Manager) Run(ctx context.Context) {
+	defer func() {
+		if m.cancelChanges != nil {
+			m.cancelChanges()
+		}
+	}()
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 	m.scan(ctx)
@@ -183,7 +212,11 @@ func (m *Manager) Run(ctx context.Context) {
 			return
 		case <-ticker.C:
 			m.scan(ctx)
-		case change := <-m.changes:
+		case change, ok := <-m.changes:
+			if !ok {
+				m.subscribe()
+				continue
+			}
 			m.mu.Lock()
 			for _, c := range m.byPort {
 				select {
@@ -268,6 +301,19 @@ func (c *connection) run(ctx context.Context) {
 		m := c.mgr
 		m.mu.Lock()
 		delete(m.byPort, c.port)
+		c.jobPending = false
+		draining := true
+		for draining {
+			select {
+			case job := <-c.jobs:
+				if job.done != nil {
+					job.done <- ErrOffline
+					close(job.done)
+				}
+			default:
+				draining = false
+			}
+		}
 		m.attempts[c.port]++
 		shift := m.attempts[c.port] - 1
 		if shift > 4 {
@@ -419,9 +465,22 @@ func (c *connection) send(command string) ([]string, error) {
 	return c.client.command(command, 2*time.Second)
 }
 func (c *connection) handleJob(j job) {
+	var result error
+	defer func() {
+		if j.done != nil {
+			j.done <- result
+			close(j.done)
+		}
+	}()
+	if j.guard != nil {
+		if result = j.guard(); result != nil {
+			return
+		}
+	}
 	switch j.kind {
 	case "show_info":
 		_, err := c.send(fmt.Sprintf("AT+SHOWINFO=%d", j.value))
+		result = err
 		if err != nil {
 			c.setState("online", err.Error())
 		} else {
@@ -431,11 +490,13 @@ func (c *connection) handleJob(j job) {
 		command := map[string]string{"tft_brightness": "TFTBRIGHT", "led_brightness": "LEDBRIGHT", "rotation": "TFTROTATE"}[j.setting]
 		c.mgr.logger.Debug("device setting apply", "device_id", c.status.DeviceID, "setting", j.setting, "value", j.value)
 		_, err := c.send(fmt.Sprintf("AT+%s=%d", command, j.value))
+		result = err
 		if err != nil {
 			c.setState("online", err.Error())
 			return
 		}
-		if err = c.querySetting(j.setting, command); err != nil {
+		result = c.querySetting(j.setting, command)
+		if err = result; err != nil {
 			c.setState("online", err.Error())
 		} else {
 			c.setState("online", "")
@@ -563,7 +624,7 @@ func (c *connection) sendEvent(ch service.Change) {
 		c.mgr.logger.Debug("device event skipped", "device_id", c.status.DeviceID, "kind", ch.Kind, "reason", "not_alertable")
 		return
 	}
-	identity := ch.Provider + ":" + ch.SessionID
+	identity := sessionIdentity(ch.SourceID, ch.Provider, ch.SessionID)
 	a, known := adapter.Get(ch.Provider)
 	if !known {
 		c.mgr.logger.Debug("device event skipped", "device_id", c.status.DeviceID, "kind", ch.Kind, "reason", "unknown_provider")
@@ -594,7 +655,7 @@ func (c *connection) sendEvent(ch service.Change) {
 func (c *connection) desiredSessions() map[string]projected {
 	result := map[string]projected{}
 	for _, s := range selected(c.mgr.sessions.Snapshot(), c.status.MaxSessions) {
-		identity := s.Provider + ":" + s.SessionID
+		identity := sessionIdentity(s.SourceID, s.Provider, s.SessionID)
 		key := c.mgr.sessionKey(identity)
 		p := projected{key: key, identity: identity, payload: sessionPayload(s), session: s}
 		if old, ok := c.desired[key]; ok {
@@ -618,6 +679,15 @@ func sortedKeys(in map[string]projected) []string {
 	return out
 }
 func (c *connection) reconcile() error {
+	if src, ok := c.mgr.sessions.(interface{ Generation() string }); ok {
+		gen := src.Generation()
+		if gen != c.sourceGeneration {
+			c.sourceGeneration = gen
+			c.everSelected = map[string]bool{}
+			c.desired = map[string]projected{}
+			return c.fullSync()
+		}
+	}
 	if c.everSelected == nil {
 		c.everSelected = map[string]bool{}
 	}
@@ -866,4 +936,24 @@ func (c *connection) audit() error {
 		}
 	}
 	return nil
+}
+
+func sessionIdentity(source, provider, id string) string {
+	if source == "" {
+		return provider + ":" + id
+	}
+	return source + ":" + provider + ":" + id
+}
+
+// Execute queues a guarded operation and reports the actual serial result.
+// The guard runs on the device worker immediately before any serial write.
+func (m *Manager) Execute(id, kind, setting string, value int, guard func() error) (<-chan error, error) {
+	if kind == "settings" && !validSettingValue(setting, value) || kind == "show_info" && (value < 0 || value > 60) || kind != "settings" && kind != "show_info" {
+		return nil, errors.New("invalid device operation")
+	}
+	done := make(chan error, 1)
+	if err := m.Queue(id, job{kind: kind, setting: setting, value: value, guard: guard, done: done}); err != nil {
+		return nil, err
+	}
+	return done, nil
 }

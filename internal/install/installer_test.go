@@ -14,7 +14,7 @@ import (
 
 func TestInstallerServiceIntegration(t *testing.T) {
 	for _, platform := range []string{"Darwin", "Linux"} {
-		for _, scenario := range []string{"success", "service-failure", "hook-failure", "replace-hooks", "symlink"} {
+		for _, scenario := range []string{"success", "service-failure", "hook-failure", "replace-hooks", "proxy", "proxy-service-failure", "symlink"} {
 			t.Run(platform+"/"+scenario, func(t *testing.T) {
 				root := t.TempDir()
 				home := filepath.Join(root, "home with spaces")
@@ -38,7 +38,7 @@ configure-hooks)
   if [ "$TEST_SCENARIO" = hook-failure ]; then exit 1; fi
   ;;
 configure-service)
-  if [ "$TEST_SCENARIO" = service-failure ]; then
+  if [ "$TEST_SCENARIO" = service-failure ] || [ "$TEST_SCENARIO" = proxy-service-failure ]; then
     echo 'service manager unavailable; logs: journalctl --user -u agentmate.service' >&2
     exit 1
   fi
@@ -63,6 +63,9 @@ esac
 				}
 				defer previous.Close()
 				args := []string{installer}
+				if strings.HasPrefix(scenario, "proxy") {
+					args = append(args, "--mode", "proxy")
+				}
 				if scenario == "replace-hooks" {
 					args = append(args, "--replace-hooks", source)
 				}
@@ -86,6 +89,8 @@ esac
 				case "symlink":
 				case "hook-failure":
 					expected = []string{"configure-hooks"}
+				case "proxy", "proxy-service-failure":
+					expected = []string{"configure-service --mode proxy"}
 				case "replace-hooks":
 					expected = []string{"configure-hooks --replace-hooks", "configure-service"}
 				default:
@@ -94,13 +99,13 @@ esac
 				if !reflect.DeepEqual(calls, expected) {
 					t.Fatalf("unexpected installed binary calls: %v, want %v", calls, expected)
 				}
-				if scenario == "service-failure" {
+				if scenario == "service-failure" || scenario == "proxy-service-failure" {
 					for _, hint := range []string{"自启动未完成", "可手动启动", "configure-service", "journalctl"} {
 						if !strings.Contains(string(output), hint) {
 							t.Errorf("missing failure hint %q: %s", hint, output)
 						}
 					}
-				} else if scenario == "success" || scenario == "replace-hooks" {
+				} else if scenario == "success" || scenario == "replace-hooks" || scenario == "proxy" {
 					if !strings.Contains(string(output), "用户级自启动已启用") {
 						t.Fatalf("missing success message: %s", output)
 					}

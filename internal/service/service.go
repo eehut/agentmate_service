@@ -25,29 +25,53 @@ type Manager struct {
 	closedTurns map[string]map[string]string
 	isAlive     func(process.Identity) (bool, error)
 	discover    func(string, string) (process.Identity, bool)
-	changes     chan Change
+	changes     map[chan Change]struct{}
 }
 
 // Change announces an accepted session mutation without blocking hook delivery.
 type Change struct {
 	Provider, SessionID, Kind string
 	At                        time.Time
+	SourceID                  string
 }
 
+// SubscribeChanges creates an independent non-blocking subscription.
+// Long-lived owners may use this convenience method; transient readers should
+// use Subscribe and cancel when they finish.
 func (m *Manager) SubscribeChanges() <-chan Change {
+	ch, _ := m.Subscribe()
+	return ch
+}
+func (m *Manager) Subscribe() (<-chan Change, func()) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	ch := make(chan Change, 256)
 	if m.changes == nil {
-		m.changes = make(chan Change, 256)
+		m.changes = make(map[chan Change]struct{})
 	}
-	return m.changes
+	m.changes[ch] = struct{}{}
+	var once sync.Once
+	return ch, func() {
+		once.Do(func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			if _, ok := m.changes[ch]; ok {
+				delete(m.changes, ch)
+				close(ch)
+			}
+		})
+	}
 }
 
+// notify is called with the manager lock held. An overflowing subscription is
+// closed, forcing consumers to resynchronize rather than silently lose alerts.
 func (m *Manager) notify(c Change) {
-	if m.changes != nil {
+	for ch := range m.changes {
 		select {
-		case m.changes <- c:
+		case ch <- c:
 		default:
+			close(ch)
+			delete(m.changes, ch)
 		}
 	}
 }

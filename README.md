@@ -1,6 +1,6 @@
 # AgentMate
 
-AgentMate 是一个本地 Go 守护进程，收集 Codex 与 Claude Code 的生命周期 hook，并汇总 agent 会话状态。
+AgentMate 是一个本地 Go 守护进程，收集 Codex 与 Claude Code 的生命周期 hook，并汇总 agent 会话状态。设备也可以通过 Windows、macOS 或 Linux 上的 `agentmate proxy` 接入 WSL 或局域网服务端。
 
 Provider 行为集中在 `internal/adapter`：`CodexAdapter` 与 `ClaudeAdapter` 实现同一套 `Adapter` 接口，负责 hook 映射、hook 配置、CLI 检测与进程边界。Hook 运行器、安装器与进程发现均通过 adapter 注册表工作；daemon 接收规范化后的 `AgentEvent`。要新增 provider，实现该接口并在该包的 registry 中注册到 `adapter.All()` / `adapter.Get()`。Provider 特有的 payload 字段可从 `Payload.Raw` 读取。
 
@@ -90,9 +90,25 @@ Daemon 默认在 `127.0.0.1:8765` 提供浏览器与 API 服务。Hook 使用私
 
 在浏览器打开 `http://127.0.0.1:8765/` 可查看所有已检测会话的实时面板（若按上文修改了 `-listen`，则使用对应端口）。页面与 `/v1/status` 共用 daemon 的 HTTP 端口，每两秒刷新；已结束的会话在 daemon 重启前仍可见。
 
+## 代理模式（Windows／WSL／局域网）
+
+服务端默认同时启用本地设备发现和代理 HTTPS 接入（`0.0.0.0:8766`）。可用 `-devices-enabled=false` 或 `-proxy-enabled=false` 分别关闭；`-proxy-listen` 修改专用接入地址，不改变本地 Web 或 hook socket。
+
+设备所在电脑运行：
+
+```sh
+./agentmate proxy
+# 也可预填一个或多个服务端地址，再通过 Web 补齐凭据：
+./agentmate proxy -server https://127.0.0.1:8766 -server https://server.example:8766
+```
+
+从服务端本机面板查看并复制访问令牌与证书指纹，再打开代理面板 `http://127.0.0.1:8767/` 添加服务端。代理与所有配置完整的服务端保持连接，一次只选一个显示；一个服务端时自动选中。断线保持选择，设备显示离线并冻结计时，本地设备设置继续可用。
+
+macOS／Linux 用 `./install.sh --mode proxy` 安装代理并启用登录自启动，不配置 hooks；Windows 用 `go build -buildvcs=false -o agentmate.exe ./cmd/agentmate` 构建后运行 `.\install.ps1`。Windows 代理直接管理 COM 口，无需把 USB 绑定到 WSL。接入、安全、自启动及 API 说明见 [代理模式](docs/proxy_mode.md)。
+
 ## ESP32 设备
 
-Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/cu.*` 或 Linux `/dev/ttyUSB*` 端口，并通过 AgentMate `HELLO` 确认协议。也可用 `-device-ports /dev/cu.usbserialXXXX` 指定端口；多个端口用逗号分隔。macOS 自动读取 USB 厂商 ID 需要启用 cgo 构建；不含 cgo 的 macOS 构建需指定端口。正常模式设备接入后直接校时并同步会话和用量，无需配对。新烧录设备若处于产测模式，面板会提示先完成产测并通过 `AT+MODE=NORMAL` 切换模式。面板还提供 TFT 亮度、灯环亮度、旋转角度设置，以及临时显示／关闭设备信息页。
+Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/cu.*` 或 Linux `/dev/ttyUSB*` 端口（Windows 代理发现 `COM*`），并通过 AgentMate `HELLO` 确认协议。也可用 `-device-ports /dev/cu.usbserialXXXX` 指定端口；多个端口用逗号分隔。macOS 自动读取 USB 厂商 ID 需要启用 cgo 构建；不含 cgo 的 macOS 构建需指定端口。正常模式设备接入后直接校时并同步会话和用量，无需配对。新烧录设备若处于产测模式，面板会提示先完成产测并通过 `AT+MODE=NORMAL` 切换模式。面板还提供 TFT 亮度、灯环亮度、旋转角度设置，以及临时显示／关闭设备信息页。
 
 `GET /v1/devices` 返回设备状态；`PATCH /v1/devices/{device_id}/settings` 每次接收一项设置，亮度为 0～100 的整数百分比，如 `{"tft_brightness":75}`、`{"led_brightness":25}` 或 `{"rotation":90}`。`POST /v1/devices/{device_id}/show-info` 接收 `{"seconds":10}`，允许 0～60 秒，0 关闭，省略 seconds 时默认 10 秒。写操作排队后返回 `202`，再读取设备列表查看结果。设备写接口只接受本机回环地址且 Origin 与 Host 同源的请求。
 

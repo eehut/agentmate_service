@@ -13,6 +13,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -33,6 +34,7 @@ import (
 	"agentmate/internal/install"
 	"agentmate/internal/ipc"
 	"agentmate/internal/plainlog"
+	"agentmate/internal/remote"
 	"agentmate/internal/service"
 	"agentmate/internal/version"
 )
@@ -65,6 +67,9 @@ func main() {
 		case "configure-service":
 			runConfigureService(os.Args[2:])
 			return
+		case "proxy":
+			runProxy(os.Args[2:])
+			return
 		case "daemon":
 			runDaemon(os.Args[2:])
 			return
@@ -89,6 +94,7 @@ Usage:
   %s --help
 
 Commands:
+  proxy            Manage USB devices and connect to remote servers
   daemon           Run the local HTTP daemon (default command)
   hook             Process a provider hook event from stdin
   statusline       Forward Claude Code context usage from stdin
@@ -101,6 +107,20 @@ Daemon options:
   -session-timeout duration  Session inactivity timeout (default 5m)
   -log-level string          Log level: debug, info, warn, or error (default info)
   -device-ports string       Comma-separated serial ports to probe (default automatic USB scan)
+  -devices-enabled bool     Enable local devices (default true)
+  -proxy-enabled bool       Enable HTTPS proxy connections (default true)
+  -proxy-listen string      Proxy HTTPS address (default 0.0.0.0:8766)
+
+Proxy options:
+  -listen string            Local Web address (default 127.0.0.1:8767)
+  -config string            Private proxy configuration file
+  -server string            HTTPS server origin; may be repeated
+  -device-ports string      Comma-separated serial ports
+  -log-file string          Append runtime logs to a private file
+
+Configure-service options:
+  -mode string              daemon (default) or proxy
+  -config string            Proxy configuration file
 
 Hook options:
   -provider string  Provider name: codex or claude (required)
@@ -113,6 +133,8 @@ Configure-hooks options:
 
 func runConfigureService(args []string) {
 	fs := flag.NewFlagSet("configure-service", flag.ExitOnError)
+	mode := fs.String("mode", "daemon", "daemon or proxy")
+	config := fs.String("config", "", "proxy configuration file")
 	_ = fs.Parse(args)
 	if fs.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "configure-service: unexpected arguments")
@@ -123,7 +145,7 @@ func runConfigureService(args []string) {
 		var executable string
 		executable, err = os.Executable()
 		if err == nil {
-			err = install.ConfigureService(home, executable, os.Stdout)
+			err = install.ConfigureServiceMode(home, executable, *mode, *config, os.Stdout)
 		}
 	}
 	if err != nil {
@@ -143,6 +165,9 @@ func runDaemon(args []string) {
 	timeout := fs.Duration("session-timeout", 5*time.Minute, "session inactivity timeout")
 	logLevelName := fs.String("log-level", "info", "log level: debug, info, warn, or error")
 	devicePorts := fs.String("device-ports", "", "comma-separated device serial ports")
+	localDevices := fs.Bool("devices-enabled", true, "enable local devices")
+	proxyEnabled := fs.Bool("proxy-enabled", true, "enable remote proxy connections")
+	proxyListen := fs.String("proxy-listen", "0.0.0.0:8766", "proxy HTTPS address")
 	_ = fs.Parse(args) // ExitOnError 模式下解析失败会直接退出，这里的 error 到不了。
 	logLevel, err := parseLogLevel(*logLevelName)
 	if err != nil {
@@ -150,13 +175,13 @@ func runDaemon(args []string) {
 		os.Exit(2)
 	}
 	logger := slog.New(plainlog.New(os.Stdout, logLevel))
-	if err := serveDaemon(*listen, *timeout, logger, *devicePorts); err != nil {
+	if err := serveDaemon(*listen, *timeout, logger, *devicePorts, *localDevices, *proxyEnabled, *proxyListen); err != nil {
 		logger.Error("AgentMate daemon stopped", "error", err)
 		os.Exit(1)
 	}
 }
 
-func serveDaemon(address string, timeout time.Duration, logger *slog.Logger, portList string) error {
+func serveDaemon(address string, timeout time.Duration, logger *slog.Logger, portList string, localDevices, proxyEnabled bool, proxyAddress string) error {
 	tcpListener, err := net.Listen("tcp", address)
 	if err != nil {
 		return err
@@ -192,15 +217,45 @@ func serveDaemon(address string, timeout time.Duration, logger *slog.Logger, por
 			}
 		}
 	}
-	devices, err := device.New(manager, usage, logger, ports)
-	if err != nil {
-		return fmt.Errorf("initialize devices: %w", err)
+	var devices *device.Manager
+	if localDevices {
+		devices, err = device.New(manager, usage, logger, ports)
+		if err != nil {
+			return fmt.Errorf("initialize devices: %w", err)
+		}
 	}
 	deviceContext, cancelDevices := context.WithCancel(context.Background())
 	defer cancelDevices()
-	go devices.Run(deviceContext)
-	server := &http.Server{Handler: httpapi.NewWithDevices(manager, logger, usage, devices)}
-	serveErrors := make(chan error, 2)
+	if devices != nil {
+		go devices.Run(deviceContext)
+	}
+	serveErrors := make(chan error, 3)
+	var relay *remote.Server
+	var proxyServer *http.Server
+	if proxyEnabled {
+		home, homeErr := os.UserHomeDir()
+		if homeErr != nil {
+			return homeErr
+		}
+		access, cert, accessErr := remote.LoadAccess(remote.DefaultAccessPath(home))
+		if accessErr != nil {
+			return accessErr
+		}
+		listener, listenErr := net.Listen("tcp", proxyAddress)
+		if listenErr != nil {
+			return fmt.Errorf("listen for proxies: %w", listenErr)
+		}
+		defer listener.Close()
+		relay = remote.NewServer(manager, usage, access, remote.AccessInfo{Port: listener.Addr().String(), Token: access.Token, Fingerprint: remote.Fingerprint(cert)}, logger)
+		go relay.Run(deviceContext)
+		proxyServer = &http.Server{Handler: relay.Handler(), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 64 << 10}
+		defer proxyServer.Close()
+		go func() {
+			serveErrors <- proxyServer.Serve(tls.NewListener(listener, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}))
+		}()
+		logger.Info("proxy listener starting", "listen", proxyAddress)
+	}
+	server := &http.Server{Handler: httpapi.NewDaemon(manager, logger, usage, devices, relay), ReadHeaderTimeout: 10 * time.Second}
 	go func() { serveErrors <- server.Serve(tcpListener) }()
 	go func() { serveErrors <- server.Serve(unixListener) }()
 	logger.Info("AgentMate daemon starting",
@@ -217,8 +272,12 @@ func serveDaemon(address string, timeout time.Duration, logger *slog.Logger, por
 		_ = server.Close()
 		return err
 	case <-signalContext.Done():
+		cancelDevices()
 		shutdownContext, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
+		if proxyServer != nil {
+			_ = proxyServer.Shutdown(shutdownContext)
+		}
 		return server.Shutdown(shutdownContext)
 	}
 }

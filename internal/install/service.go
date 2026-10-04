@@ -22,6 +22,7 @@ type serviceCommand struct {
 
 type serviceSpec struct {
 	path, contents, logDir string
+	logNames               []string
 	probe                  serviceCommand
 	loaded, unload         serviceCommand
 	commands               []serviceCommand
@@ -81,7 +82,11 @@ func configureService(ctx context.Context, spec serviceSpec, run commandRunner, 
 		if err := os.MkdirAll(spec.logDir, 0700); err != nil {
 			return fmt.Errorf("create service log directory: %w", err)
 		}
-		for _, name := range []string{"daemon.log", "daemon.err.log"} {
+		names := spec.logNames
+		if len(names) == 0 {
+			names = []string{"daemon.log", "daemon.err.log"}
+		}
+		for _, name := range names {
 			path := filepath.Join(spec.logDir, name)
 			if err := checkServiceFile(path); err != nil {
 				return err
@@ -199,17 +204,27 @@ func systemdQuoted(value string) string {
 
 // Renderers are platform-neutral so both formats can be tested on either OS.
 func darwinService(home, executable string, uid int) serviceSpec {
-	path := filepath.Join(home, "Library", "LaunchAgents", serviceLabel+".plist")
+	return darwinServiceMode(home, executable, uid, "daemon", "")
+}
+
+func darwinServiceMode(home, executable string, uid int, mode, config string) serviceSpec {
+	label := serviceLabel
+	arguments := "<string>daemon</string>"
+	if mode == "proxy" {
+		label = "com.agentmate.proxy"
+		arguments = "<string>proxy</string><string>-config</string><string>" + xmlText(config) + "</string>"
+	}
+	path := filepath.Join(home, "Library", "LaunchAgents", label+".plist")
 	logs := filepath.Join(home, ".agentmate", "logs")
 	domain := fmt.Sprintf("gui/%d", uid)
-	target := domain + "/" + serviceLabel
+	target := domain + "/" + label
 	return serviceSpec{
-		path: path, logDir: logs,
+		path: path, logDir: logs, logNames: []string{mode + ".log", mode + ".err.log"},
 		contents: fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>%s</string>
-<key>ProgramArguments</key><array><string>%s</string><string>daemon</string></array>
+<key>ProgramArguments</key><array><string>%s</string>%s</array>
 <key>WorkingDirectory</key><string>%s</string>
 <key>EnvironmentVariables</key><dict><key>HOME</key><string>%s</string><key>PATH</key><string>%s</string></dict>
 <key>RunAtLoad</key><true/>
@@ -218,7 +233,7 @@ func darwinService(home, executable string, uid int) serviceSpec {
 <key>StandardOutPath</key><string>%s</string>
 <key>StandardErrorPath</key><string>%s</string>
 </dict></plist>
-`, serviceLabel, xmlText(executable), xmlText(home), xmlText(home), xmlText(servicePATH(home)), xmlText(filepath.Join(logs, "daemon.log")), xmlText(filepath.Join(logs, "daemon.err.log"))),
+`, label, xmlText(executable), arguments, xmlText(home), xmlText(home), xmlText(servicePATH(home)), xmlText(filepath.Join(logs, mode+".log")), xmlText(filepath.Join(logs, mode+".err.log"))),
 		probe:  serviceCommand{"launchctl", []string{"print", domain}},
 		loaded: serviceCommand{"launchctl", []string{"print", target}},
 		unload: serviceCommand{"launchctl", []string{"bootout", target}},
@@ -241,6 +256,16 @@ func darwinService(home, executable string, uid int) serviceSpec {
 }
 
 func linuxService(home, executable, configHome string) (serviceSpec, error) {
+	return linuxServiceMode(home, executable, configHome, "daemon", "")
+}
+
+func linuxServiceMode(home, executable, configHome, mode, config string) (serviceSpec, error) {
+	unit := "agentmate.service"
+	arguments := "daemon"
+	if mode == "proxy" {
+		unit = "agentmate-proxy.service"
+		arguments = "proxy -config " + systemdQuoted(config)
+	}
 	if configHome == "" {
 		configHome = filepath.Join(home, ".config")
 	}
@@ -250,13 +275,13 @@ func linuxService(home, executable, configHome string) (serviceSpec, error) {
 	// The ':' command prefix disables systemd environment expansion, keeping
 	// literal dollar signs in executable paths intact.
 	return serviceSpec{
-		path: filepath.Join(configHome, "systemd", "user", "agentmate.service"),
+		path: filepath.Join(configHome, "systemd", "user", unit),
 		contents: fmt.Sprintf(`[Unit]
 Description=AgentMate local daemon
 
 [Service]
 Type=simple
-ExecStart=%s daemon
+ExecStart=%s %s
 WorkingDirectory=~
 Environment=%s
 Environment=%s
@@ -269,15 +294,15 @@ StandardError=journal
 
 [Install]
 WantedBy=default.target
-`, systemdQuoted(":"+executable), systemdQuoted("HOME="+home), systemdQuoted("PATH="+servicePATH(home))),
+`, systemdQuoted(":"+executable), arguments, systemdQuoted("HOME="+home), systemdQuoted("PATH="+servicePATH(home))),
 		probe: serviceCommand{"systemctl", []string{"--user", "show-environment"}},
 		commands: []serviceCommand{
 			{"systemctl", []string{"--user", "daemon-reload"}},
-			{"systemctl", []string{"--user", "enable", "agentmate.service"}},
-			{"systemctl", []string{"--user", "restart", "agentmate.service"}},
+			{"systemctl", []string{"--user", "enable", unit}},
+			{"systemctl", []string{"--user", "restart", unit}},
 		},
-		status:  serviceCommand{"systemctl", []string{"--user", "is-active", "agentmate.service"}},
+		status:  serviceCommand{"systemctl", []string{"--user", "is-active", unit}},
 		running: func(status string) bool { return strings.TrimSpace(status) == "active" },
-		logHint: "journalctl --user -u agentmate.service",
+		logHint: "journalctl --user -u " + unit,
 	}, nil
 }

@@ -17,6 +17,8 @@ import (
 	"agentmate/internal/codexusage"
 	"agentmate/internal/device"
 	"agentmate/internal/model"
+	"agentmate/internal/proxy"
+	"agentmate/internal/remote"
 	"agentmate/internal/service"
 	"agentmate/internal/version"
 )
@@ -36,17 +38,20 @@ type deviceController interface {
 // Server 保存处理请求所需的依赖。字段名小写，所以包外不能直接读写，
 // 只能通过 New 和下面的方法使用。
 type Server struct {
-	manager *service.Manager
-	logger  *slog.Logger
-	usage   *codexusage.Collector
-	devices deviceController
+	manager      *service.Manager
+	logger       *slog.Logger
+	usage        interface{ Snapshot() codexusage.Snapshot }
+	statusSource interface{ Snapshot() model.Status }
+	relay        *remote.Server
+	proxy        *proxy.Manager
+	devices      deviceController
 }
 
 // New 注册路由并返回 http.Handler。
 // 返回接口而不是 *Server，是因为 net/http 只要求 ServeHTTP 这一个方法；
 // 调用方不需要知道具体类型。
 func New(manager *service.Manager, logger *slog.Logger, usage ...*codexusage.Collector) http.Handler {
-	s := &Server{manager: manager, logger: logger}
+	s := &Server{manager: manager, statusSource: manager, logger: logger}
 	if len(usage) > 0 {
 		s.usage = usage[0]
 	}
@@ -54,7 +59,7 @@ func New(manager *service.Manager, logger *slog.Logger, usage ...*codexusage.Col
 }
 
 func NewWithDevices(manager *service.Manager, logger *slog.Logger, usage *codexusage.Collector, devices *device.Manager) http.Handler {
-	s := &Server{manager: manager, logger: logger, usage: usage}
+	s := &Server{manager: manager, statusSource: manager, logger: logger, usage: usage}
 	if devices != nil {
 		s.devices = devices
 	}
@@ -68,8 +73,21 @@ func (s *Server) routes() http.Handler {
 		mux.Handle("/images/", http.StripPrefix("/images/", http.FileServer(http.FS(images))))
 	}
 	mux.HandleFunc("/healthz", s.health)
-	mux.HandleFunc("/v1/events", s.events)
-	mux.HandleFunc("/v1/context-usage", s.contextUsage)
+	if s.manager != nil {
+		mux.HandleFunc("/v1/events", s.events)
+		mux.HandleFunc("/v1/context-usage", s.contextUsage)
+	}
+	mux.HandleFunc("GET /v1/runtime", s.runtime)
+	if s.proxy != nil {
+		mux.HandleFunc("GET /v1/proxy-config", s.proxyConfig)
+		mux.HandleFunc("PUT /v1/proxy-config", s.proxyConfig)
+		mux.HandleFunc("POST /v1/proxy-selection", s.proxySelection)
+	}
+	if s.relay != nil {
+		mux.HandleFunc("POST /v1/proxy-access/export", s.exportAccess)
+		mux.HandleFunc("/v1/proxies/", s.proxyDeviceAction)
+		mux.HandleFunc("GET /v1/device-operations/{id}", s.deviceOperation)
+	}
 	mux.HandleFunc("/v1/status", s.status)
 	mux.HandleFunc("/v1/codex-usage", s.codexUsage)
 	mux.HandleFunc("/v1/sessions", s.sessions)
@@ -83,11 +101,23 @@ func (s *Server) deviceList(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	if s.devices == nil {
-		writeJSON(w, 200, []device.Status{})
-		return
+	items := []DeviceView{}
+	if s.devices != nil {
+		for _, d := range s.devices.List() {
+			items = append(items, DeviceView{Status: d, ConnectionType: "local", CanConfigure: d.State == "online", ActionPath: "/v1/devices/" + d.DeviceID, Key: d.DeviceID})
+		}
 	}
-	writeJSON(w, 200, s.devices.List())
+	if s.relay != nil {
+		for _, p := range s.relay.List() {
+			for _, d := range p.Devices {
+				if !p.Online {
+					d.State = "offline"
+				}
+				items = append(items, DeviceView{Status: d, ConnectionType: "proxy", ProxyID: p.ProxyID, ProxyName: p.Name, Active: p.Active, CanConfigure: p.Online && p.Active && d.State == "online", ActionPath: "/v1/proxies/" + p.ProxyID + "/devices/" + d.DeviceID, Key: p.ProxyID + ":" + d.DeviceID})
+			}
+		}
+	}
+	writeJSON(w, 200, items)
 }
 
 func localDeviceWrite(r *http.Request) bool {
@@ -299,7 +329,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	writeJSON(w, 200, s.manager.Snapshot())
+	writeJSON(w, 200, s.statusSource.Snapshot())
 }
 
 func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
@@ -307,7 +337,7 @@ func (s *Server) sessions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
-	writeJSON(w, 200, s.manager.Snapshot().Sessions)
+	writeJSON(w, 200, s.statusSource.Snapshot().Sessions)
 }
 
 // logging 是一个中间件：接收下一个 Handler，返回包了一层日志的新 Handler。
@@ -327,3 +357,19 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 // NormalizeProvider 去掉首尾空白并转成小写，便于比较 provider 名称。
 func NormalizeProvider(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
+
+// NewDaemon attaches the remote proxy registry without changing hook transport.
+func NewDaemon(manager *service.Manager, logger *slog.Logger, usage *codexusage.Collector, devices *device.Manager, relay *remote.Server) http.Handler {
+	s := &Server{manager: manager, statusSource: manager, logger: logger, usage: usage, relay: relay}
+	if devices != nil {
+		s.devices = devices
+	}
+	return s.routes()
+}
+func NewProxy(manager *proxy.Manager, logger *slog.Logger, devices *device.Manager) http.Handler {
+	s := &Server{statusSource: manager, proxy: manager, logger: logger, usage: manager.Usage()}
+	if devices != nil {
+		s.devices = devices
+	}
+	return s.routes()
+}
