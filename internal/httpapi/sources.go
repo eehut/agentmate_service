@@ -16,6 +16,8 @@ type DeviceView struct {
 	device.Status
 	ConnectionType string `json:"connection_type"`
 	CanConfigure   bool   `json:"can_configure"`
+	CanEject       bool   `json:"can_eject"`
+	CanReconnect   bool   `json:"can_reconnect"`
 	ActionPath     string `json:"action_path"`
 	Key            string `json:"key"`
 }

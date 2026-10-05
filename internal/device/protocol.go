@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.bug.st/serial"
@@ -21,8 +22,10 @@ type hello struct {
 }
 
 type atClient struct {
-	port   serial.Port
-	logger *slog.Logger
+	port      serial.Port
+	logger    *slog.Logger
+	closeOnce sync.Once
+	closeErr  error
 }
 
 type atError struct{ Code string }
@@ -41,7 +44,10 @@ func openPort(name string, logger *slog.Logger) (*atClient, error) {
 	}
 	return &atClient{port: port, logger: logger}, nil
 }
-func (c *atClient) close() { _ = c.port.Close() }
+func (c *atClient) close() error {
+	c.closeOnce.Do(func() { c.closeErr = c.port.Close() })
+	return c.closeErr
+}
 
 func (c *atClient) command(line string, timeout time.Duration) ([]string, error) {
 	op := atOp(line)

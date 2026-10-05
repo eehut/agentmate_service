@@ -305,16 +305,20 @@
         row.append(text("span", "label", label), text("span", `value ${className}`, value || "—"));
         parent.append(row);
       }
-      const deviceStates = { probing: "识别中", factory: "产测模式，请先切换为正常模式", online: "在线", degraded: "连接异常", offline: "设备未连接", conflict: "设备 ID 冲突", capacity_reached: "设备数量已满" };
+      const deviceStates = { probing: "识别中", factory: "产测模式，请先切换为正常模式", online: "在线", degraded: "连接异常", offline: "设备未连接", conflict: "设备 ID 冲突", capacity_reached: "设备数量已满", ejecting: "正在释放串口", released: "已移除，可烧录" };
       const deviceDialog = byId("device-dialog");
       const deviceDialogResult = byId("device-dialog-result");
       let currentDevices = [];
+      const deviceOperations = new Map();
+      const deviceMessages = new Map();
       function renderDevices(devices) {
         currentDevices = devices;
         const root = byId("devices");
         if (!devices.length) { root.replaceChildren(text("p", "usage-reset", "设备未连接；正在扫描 USB 串口。")); byId("devices-sync").textContent = "未发现设备"; return; }
         const cards = [];
         for (const device of devices) {
+          const key = device.key || device.device_id;
+          if (device.state === "online" && deviceMessages.get(key)?.startsWith("已恢复自动连接")) deviceMessages.delete(key);
           const card = text("article", "device-card", "");
           card.append(text("h3", "", `${device.model || "AgentMate"} · ${device.device_id.slice(-8)}`));
           card.append(text("p", "", `${deviceStates[device.state] || device.state} · 固件 ${device.firmware || "未知"} · 会话槽 ${device.max_sessions ?? "?"}`));
@@ -325,7 +329,27 @@
             const button = text("button", "", "配置设备");
             button.type = "button";
             button.dataset.deviceId = device.key || device.device_id;
+            button.disabled = deviceOperations.has(key);
             card.append(button);
+          }
+          for (const [action, allowed, label] of [
+            ["eject", device.can_eject, device.state === "ejecting" ? "重试释放" : "安全移除"],
+            ["reconnect", device.can_reconnect, "重新连接"]
+          ]) {
+            if (!allowed) continue;
+            const button = text("button", "", deviceOperations.get(key) === action ? (action === "eject" ? "正在释放…" : "正在连接…") : label);
+            button.type = "button";
+            button.dataset.deviceId = key;
+            button.dataset.deviceAction = action;
+            button.disabled = deviceOperations.has(key);
+            card.append(button);
+          }
+          if (device.state === "released") card.append(text("p", "usage-reset", "串口已释放。烧录完成后可点击“重新连接”，或拔出再插入；服务重启后恢复自动连接。"));
+          if (deviceMessages.has(key)) {
+            const result = text("p", "usage-reset", deviceMessages.get(key));
+            result.setAttribute("role", "status");
+            result.setAttribute("aria-live", "polite");
+            card.append(result);
           }
           cards.push(card);
         }
@@ -335,11 +359,32 @@
         try { const response = await fetch("/v1/devices", {cache:"no-store"}); if (!response.ok) throw new Error(); renderDevices(await response.json()); }
         catch (_) { byId("devices-sync").textContent = "设备状态暂不可用"; }
       }
-      byId("devices").addEventListener("click", event => {
+      byId("devices").addEventListener("click", async event => {
         const button = event.target.closest("button[data-device-id]");
         if (!button) return;
         const device = currentDevices.find(item => (item.key || item.device_id) === button.dataset.deviceId);
-        if (!device || device.state !== "online") return;
+        if (!device || deviceOperations.has(button.dataset.deviceId)) return;
+        const action = button.dataset.deviceAction;
+        if (action) {
+          const key = button.dataset.deviceId;
+          deviceOperations.set(key, action);
+          deviceMessages.delete(key);
+          renderDevices(currentDevices);
+          if (deviceDialog.open && deviceDialog.dataset.deviceId === key) deviceDialog.close();
+          try {
+            const response = await fetch(`${device.action_path || `/v1/devices/${device.device_id}`}/${action}`, {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"});
+            if (!response.ok) throw new Error(response.status === 504 ? "串口仍在释放，请稍后重试。" : (await response.text()).trim());
+            if (action === "reconnect") deviceMessages.set(key, "已恢复自动连接，正在等待设备上线。请确保烧录工具已关闭串口。");
+          } catch (error) {
+            deviceMessages.set(key, `操作失败：${error.message}`);
+          } finally {
+            deviceOperations.delete(key);
+            renderDevices(currentDevices);
+            await refreshDevices();
+          }
+          return;
+        }
+        if (device.state !== "online") return;
         deviceDialog.dataset.deviceId = device.key || device.device_id;
         deviceDialog.dataset.actionPath = device.action_path || `/v1/devices/${device.device_id}`;
         byId("device-dialog-device").textContent = `${device.model || "AgentMate"} · ${device.device_id.slice(-8)}`;

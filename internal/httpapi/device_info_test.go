@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +14,7 @@ import (
 )
 
 type infoDevices struct {
+	entries []device.Status
 	seconds int
 	calls   int
 	err     error
@@ -20,7 +22,15 @@ type infoDevices struct {
 	value   int
 }
 
-func (d *infoDevices) List() []device.Status { return nil }
+func (d *infoDevices) List() []device.Status { return d.entries }
+func (d *infoDevices) Eject(context.Context, string) error {
+	d.calls++
+	return d.err
+}
+func (d *infoDevices) Reconnect(string) error {
+	d.calls++
+	return d.err
+}
 func (d *infoDevices) Set(_ string, setting string, value int) error {
 	d.setting, d.value = setting, value
 	d.calls++

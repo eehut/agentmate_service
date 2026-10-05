@@ -56,6 +56,12 @@ type connection struct {
 	sourceGeneration string
 	lastLocation     *time.Location
 	lastOffset       int
+	ctx              context.Context
+	cancel           context.CancelFunc
+	done             chan struct{}
+	clientMu         sync.Mutex
+	stopping         bool
+	closeErr         error // Published when done closes.
 }
 type SessionSource interface {
 	Snapshot() model.Status
@@ -85,6 +91,11 @@ type Manager struct {
 	syncIDs       map[string]uint64
 	usageIDs      map[string]uint64
 	location      func() *time.Location
+	paused        map[string]*portPause
+	wake          chan struct{}
+	discover      func([]string) ([]string, error)
+	present       func([]string) ([]string, error)
+	open          func(string, *slog.Logger) (*atClient, error)
 }
 
 func New(sessions SessionSource, usage usageSource, logger *slog.Logger, ports []string) (*Manager, error) {
@@ -93,6 +104,9 @@ func New(sessions SessionSource, usage usageSource, logger *slog.Logger, ports [
 		return nil, err
 	}
 	m := &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]Status{}, sessionKeys: map[string]string{}, nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}
+	m.paused = make(map[string]*portPause)
+	m.wake = make(chan struct{}, 1)
+	m.discover, m.present, m.open = discoverPorts, presentPorts, openPort
 	m.subscribe()
 	return m, nil
 }
@@ -115,14 +129,18 @@ func (m *Manager) List() []Status {
 	for id, s := range m.history {
 		if c := m.byID[id]; c != nil {
 			s = c.status
+		} else if c := m.byPort[s.Port]; c != nil && c.status.DeviceID == "" {
+			s.State, s.Error = "probing", ""
 		}
 		s.Settings = cloneSettings(s.Settings)
+		s = m.pausedStatus(s)
 		items = append(items, s)
 	}
 	for id, c := range m.byID {
 		if _, ok := m.history[id]; !ok {
 			s := c.status
 			s.Settings = cloneSettings(s.Settings)
+			s = m.pausedStatus(s)
 			items = append(items, s)
 		}
 	}
@@ -149,6 +167,9 @@ func (m *Manager) Queue(id string, j job) error {
 	c := m.byID[id]
 	if c == nil {
 		return ErrOffline
+	}
+	if m.paused[c.port] != nil {
+		return ErrConflict
 	}
 	if c.jobPending {
 		return ErrConflict
@@ -203,14 +224,21 @@ func (m *Manager) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			m.mu.Lock()
+			connections := make([]*connection, 0, len(m.byPort))
 			for _, c := range m.byPort {
-				if c.client != nil {
-					c.client.close()
-				}
+				connections = append(connections, c)
 			}
 			m.mu.Unlock()
+			for _, c := range connections {
+				go c.interrupt()
+			}
+			for _, c := range connections {
+				<-c.done
+			}
 			return
 		case <-ticker.C:
+			m.scan(ctx)
+		case <-m.wake:
 			m.scan(ctx)
 		case change, ok := <-m.changes:
 			if !ok {
@@ -229,7 +257,8 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 func (m *Manager) scan(ctx context.Context) {
-	ports, err := discoverPorts(m.ports)
+	m.refreshPausedPorts()
+	ports, err := m.discover(m.ports)
 	if err != nil {
 		m.logger.Warn("serial enumeration failed", "error", err)
 		return
@@ -241,6 +270,11 @@ func (m *Manager) scan(ctx context.Context) {
 		m.mu.Lock()
 		_, busy := m.byPort[port]
 		switch {
+		case ctx.Err() != nil:
+			m.mu.Unlock()
+			return
+		case m.paused[port] != nil:
+			m.logger.Debug("serial probe skipped", "port", port, "reason", "released")
 		case busy:
 			m.logger.Debug("serial probe skipped", "port", port, "reason", "busy")
 		case len(m.byPort) >= 8:
@@ -250,8 +284,10 @@ func (m *Manager) scan(ctx context.Context) {
 		default:
 			m.logger.Info("device probe started", "port", port)
 			c := &connection{mgr: m, port: port, jobs: make(chan job, 8), changes: make(chan service.Change, 128), desired: map[string]projected{}, everSelected: map[string]bool{}, status: Status{Port: port, State: "probing"}}
+			c.ctx, c.cancel = context.WithCancel(ctx)
+			c.done = make(chan struct{})
 			m.byPort[port] = c
-			go c.run(ctx)
+			go c.run(c.ctx)
 		}
 		m.mu.Unlock()
 	}
@@ -268,6 +304,9 @@ func (m *Manager) sessionKey(identity string) string {
 	return key
 }
 func (c *connection) setState(state, problem string) {
+	if c.ctx != nil && c.ctx.Err() != nil {
+		return
+	}
 	m := c.mgr
 	m.mu.Lock()
 	previous := c.status.State
@@ -296,58 +335,28 @@ func (c *connection) setState(state, problem string) {
 	}
 }
 func (c *connection) run(ctx context.Context) {
-	defer func() {
-		c.clientClose()
-		m := c.mgr
-		m.mu.Lock()
-		delete(m.byPort, c.port)
-		c.jobPending = false
-		draining := true
-		for draining {
-			select {
-			case job := <-c.jobs:
-				if job.done != nil {
-					job.done <- ErrOffline
-					close(job.done)
-				}
-			default:
-				draining = false
-			}
-		}
-		m.attempts[c.port]++
-		shift := m.attempts[c.port] - 1
-		if shift > 4 {
-			shift = 4
-		}
-		backoff := time.Duration(1<<shift) * time.Second
-		m.nextAttempt[c.port] = time.Now().Add(backoff)
-		deviceID := c.status.DeviceID
-		previous := c.status.State
-		wentOffline := false
-		if c.status.DeviceID != "" {
-			if m.byID[c.status.DeviceID] == c {
-				delete(m.byID, c.status.DeviceID)
-				c.status.State = "offline"
-				m.history[c.status.DeviceID] = c.status
-				wentOffline = true
-			}
-		}
-		m.mu.Unlock()
-		m.logger.Debug("device connection closed", "port", c.port, "device_id", deviceID, "backoff_sec", int(backoff/time.Second))
-		if wentOffline && previous != "offline" {
-			m.logger.Info("device state changed", "device_id", deviceID, "port", c.port, "from", previous, "to", "offline", "reason", "connection_closed")
-		}
-	}()
-	client, err := openPort(c.port, c.mgr.logger)
+	defer c.finish()
+	if ctx.Err() != nil {
+		return
+	}
+	client, err := c.mgr.open(c.port, c.mgr.logger)
 	if err != nil {
 		c.mgr.logger.Debug("serial probe failed", "port", c.port, "error", err)
 		return
 	}
-	c.mgr.mu.Lock()
+	c.clientMu.Lock()
 	c.client = client
-	c.mgr.mu.Unlock()
+	stopping := c.stopping || ctx.Err() != nil
+	c.clientMu.Unlock()
+	if stopping {
+		return
+	}
 	// Opening the serial port can reset the board. Discard ROM startup output.
-	time.Sleep(1500 * time.Millisecond)
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(1500 * time.Millisecond):
+	}
 	if err := client.port.ResetInputBuffer(); err != nil {
 		c.mgr.logger.Debug("serial input reset failed", "port", c.port, "error", err)
 		return
@@ -357,13 +366,17 @@ func (c *connection) run(ctx context.Context) {
 		c.mgr.logger.Debug("device handshake failed", "port", c.port, "error", err)
 		return
 	}
+	c.mgr.mu.Lock()
+	if ctx.Err() != nil {
+		c.mgr.mu.Unlock()
+		return
+	}
 	c.status.DeviceID = h.ID
 	c.status.Model = h.Model
 	c.status.Firmware = h.Firmware
 	c.status.MaxSessions = h.Sessions
 	c.status.MaxUsageEntries = h.Usage
 	c.mgr.logger.Info("device discovered", "device_id", h.ID, "port", c.port, "model", h.Model, "firmware", h.Firmware, "sessions", h.Sessions)
-	c.mgr.mu.Lock()
 	if other := c.mgr.byID[h.ID]; other != nil && other != c {
 		c.mgr.mu.Unlock()
 		c.mgr.logger.Warn("duplicate device ID", "device_id", h.ID, "port", c.port)
@@ -456,13 +469,14 @@ func (c *connection) run(ctx context.Context) {
 		}
 	}
 }
-func (c *connection) clientClose() {
-	if c.client != nil {
-		c.client.close()
-	}
-}
 func (c *connection) send(command string) ([]string, error) {
-	return c.client.command(command, 2*time.Second)
+	return c.command(command, 2*time.Second)
+}
+func (c *connection) command(command string, timeout time.Duration) ([]string, error) {
+	if c.ctx != nil && c.ctx.Err() != nil {
+		return nil, ErrOffline
+	}
+	return c.client.command(command, timeout)
 }
 func (c *connection) handleJob(j job) {
 	var result error
@@ -472,6 +486,10 @@ func (c *connection) handleJob(j job) {
 			close(j.done)
 		}
 	}()
+	if c.ctx != nil && c.ctx.Err() != nil {
+		result = ErrOffline
+		return
+	}
 	if j.guard != nil {
 		if result = j.guard(); result != nil {
 			return
@@ -551,7 +569,7 @@ func (c *connection) ping() error {
 	if err != nil {
 		return err
 	}
-	lines, err := c.client.command("AT+PING="+nonce, 5*time.Second)
+	lines, err := c.command("AT+PING="+nonce, 5*time.Second)
 	if err != nil {
 		return err
 	}

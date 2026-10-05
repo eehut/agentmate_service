@@ -2,6 +2,7 @@
 package httpapi
 
 import (
+	"context"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,8 @@ type deviceController interface {
 	List() []device.Status
 	Set(string, string, int) error
 	ShowInfo(string, int) error
+	Eject(context.Context, string) error
+	Reconnect(string) error
 }
 
 // Server 保存处理请求所需的依赖。字段名小写，所以包外不能直接读写，
@@ -111,7 +114,7 @@ func (s *Server) deviceList(w http.ResponseWriter, r *http.Request) {
 	items := []DeviceView{}
 	if s.devices != nil {
 		for _, d := range s.devices.List() {
-			items = append(items, DeviceView{Status: d, ConnectionType: "local", CanConfigure: d.State == "online", ActionPath: "/v1/devices/" + d.DeviceID, Key: d.DeviceID})
+			items = append(items, DeviceView{Status: d, ConnectionType: "local", CanConfigure: d.State == "online", CanEject: d.Port != "" && d.State != "released", CanReconnect: d.State == "released", ActionPath: "/v1/devices/" + d.DeviceID, Key: d.DeviceID})
 		}
 	}
 	writeJSON(w, 200, items)
@@ -162,6 +165,39 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 	id := parts[0]
 	var err error
 	switch {
+	case len(parts) == 2 && (parts[1] == "eject" || parts[1] == "reconnect"):
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		var input struct{}
+		if decodeDeviceJSON(w, r, &input) != nil {
+			return
+		}
+		code := http.StatusAccepted
+		if parts[1] == "eject" {
+			ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+			defer cancel()
+			err = s.devices.Eject(ctx, id)
+			code = http.StatusOK
+		} else {
+			err = s.devices.Reconnect(id)
+		}
+		switch {
+		case errors.Is(err, device.ErrNotFound):
+			http.Error(w, err.Error(), http.StatusNotFound)
+		case errors.Is(err, device.ErrConflict):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+			http.Error(w, "serial release is still in progress", http.StatusGatewayTimeout)
+		case err != nil:
+			s.logger.Warn("device connection action failed", "device_id", id, "action", parts[1], "error", err)
+			http.Error(w, "could not release serial port", http.StatusInternalServerError)
+		default:
+			w.WriteHeader(code)
+		}
+		return
 	case len(parts) == 2 && parts[1] == "settings" && r.Method == http.MethodPatch:
 		var input map[string]int
 		if decodeDeviceJSON(w, r, &input) != nil {

@@ -10,7 +10,7 @@
 
 所有平台均运行统一服务。Windows 可以订阅 WSL 与远程来源，同时保留本地 hooks 接口和 COM 口设备管理。
 
-每份发布包包含可执行文件、对应安装脚本、该平台的 `README.md`、`BUILDINFO.txt` 和 `docs/unified_nodes.md`。解压后无需安装 Go 即可运行。生成的压缩包和校验文件仅保存在本地，不纳入 Git。
+每份发布包包含可执行文件、对应安装脚本、该平台的 `README.md`、`BUILDINFO.txt` 和 `docs/unified_nodes.md`。解压后无需安装 Go 即可运行。生成的压缩包和校验文件保存在 `release/dist/`。
 
 ## 构建
 

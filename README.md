@@ -108,6 +108,10 @@ Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/
 
 `GET /v1/devices` 返回设备状态；`PATCH /v1/devices/{device_id}/settings` 每次接收一项设置，亮度为 0～100 的整数百分比，如 `{"tft_brightness":75}`、`{"led_brightness":25}` 或 `{"rotation":90}`。`POST /v1/devices/{device_id}/show-info` 接收 `{"seconds":10}`，允许 0～60 秒，0 关闭，省略 seconds 时默认 10 秒。写操作排队后返回 `202`，再读取设备列表查看结果。设备写接口只接受本机回环地址且 Origin 与 Host 同源的请求。
 
+烧录固件前可在设备卡片点击“安全移除”：daemon 会停止该端口的同步和心跳、关闭串口，并暂停自动探测。状态变为“已移除，可烧录”后即可使用烧录工具，其他设备与会话监控继续运行。烧录完成并关闭工具占用的串口后，点击“重新连接”，或拔出再插入即可恢复。拔插恢复依赖三秒扫描观察到端口消失后重新出现；短暂拔插未被观察到时可用按钮恢复。暂停仅保存在当前 daemon 的内存中，重启后恢复自动连接。
+
+`POST /v1/devices/{device_id}/eject` 与 `POST /v1/devices/{device_id}/reconnect` 均接收 `{}`，使用相同的本地同源限制。移除等待串口关闭和连接任务退出后返回 `200`，重复移除已释放设备也返回成功；五秒内未完成则返回 `504` 并继续暂停，设备显示 `ejecting`，可稍后重试。关闭失败也保持暂停，不误报为已释放。重新连接返回 `202`，恢复自动探测后通过设备列表查看上线状态；释放尚未结束时返回 `409`，未知设备返回 `404`。设备列表增加 `released`、`ejecting` 状态及 `can_eject`、`can_reconnect` 操作能力字段。
+
 服务端使用扩展后的协议 **2**：SESSION 包含项目目录名、主机短名和 Session 短名，TIME 包含当前 UTC 偏移，USAGE 包含重置时刻的 UTC 偏移，用量通过 BEGIN／END 整批提交，刷新时保留原画面。时区／夏令时变化和每 30 分钟会重新校时。字段、接口与验证方式见 [设备 UI 协议适配](docs/device_ui_protocol.md)。
 
 页面还会显示 Codex 账号配额窗口：已用百分比与重置时间。AgentMate 通过本地共享 Codex app-server 的 Unix socket 每分钟读取一次 `account/rateLimits/read`，并在 `/v1/codex-usage` 提供缓存结果。这需要本地 Codex app-server 正在运行，且 Codex 登录能提供 ChatGPT 速率限制。若任一条件不满足，配额区域会显示不可用；会话监控仍会继续。
