@@ -86,18 +86,69 @@ func TestAccessExportIsExplicitAndLocal(t *testing.T) {
 	}
 	local := service.NewManager(time.Minute, logger)
 	usage := codexusage.New()
-	relay := remote.NewServer(local, usage, access, remote.AccessInfo{Token: access.Token, Fingerprint: remote.Fingerprint(cert)}, logger)
+	info := remote.AccessInfo{Port: "0.0.0.0:8766", Token: access.Token, Fingerprint: remote.Fingerprint(cert)}
+	relay := remote.NewServer(local, usage, access, info, logger)
 	h := NewDaemon(local, logger, usage, nil, relay)
 	w := localRequest(h, "GET", "/v1/runtime", nil, "", "127.0.0.1:4000")
 	if w.Code != 200 || strings.Contains(w.Body.String(), access.Token) {
 		t.Fatal("secret exposed")
 	}
-	if w := localRequest(h, "POST", "/v1/access/export", nil, "http://evil.example", "127.0.0.1:4000"); w.Code != 403 {
-		t.Fatal(w.Code)
+	for _, tc := range []struct {
+		name, method, host, addr, origin, site string
+		want                                   int
+	}{
+		{"CLI GET", "GET", "127.0.0.1:8767", "127.0.0.1:4000", "", "", 200},
+		{"IPv6 CLI GET", "GET", "[::1]:8767", "[::1]:4001", "", "", 200},
+		{"localhost CLI GET", "GET", "localhost:8767", "127.0.0.1:4002", "", "", 200},
+		{"browser GET", "GET", "127.0.0.1:8767", "127.0.0.1:4000", "", "same-origin", 200},
+		{"direct browser GET", "GET", "127.0.0.1:8767", "127.0.0.1:4000", "", "none", 200},
+		{"same-origin GET", "GET", "127.0.0.1:8767", "127.0.0.1:4000", "http://127.0.0.1:8767", "same-origin", 200},
+		{"same-origin POST", "POST", "127.0.0.1:8767", "127.0.0.1:4000", "http://127.0.0.1:8767", "", 200},
+		{"POST without Origin", "POST", "127.0.0.1:8767", "127.0.0.1:4000", "", "", 403},
+		{"cross-origin POST", "POST", "127.0.0.1:8767", "127.0.0.1:4000", "http://evil.example", "", 403},
+		{"cross-origin GET", "GET", "127.0.0.1:8767", "127.0.0.1:4000", "http://evil.example", "", 403},
+		{"different port GET", "GET", "127.0.0.1:8767", "127.0.0.1:4000", "http://127.0.0.1:9000", "", 403},
+		{"malformed Origin GET", "GET", "127.0.0.1:8767", "127.0.0.1:4000", "://", "", 403},
+		{"cross-site GET without Origin", "GET", "127.0.0.1:8767", "127.0.0.1:4000", "", "cross-site", 403},
+		{"same-site GET without Origin", "GET", "127.0.0.1:8767", "127.0.0.1:4000", "", "same-site", 403},
+		{"remote GET", "GET", "127.0.0.1:8767", "192.168.1.10:4000", "", "", 403},
+		{"remote POST", "POST", "127.0.0.1:8767", "192.168.1.10:4000", "http://127.0.0.1:8767", "", 403},
+		{"nonlocal Host GET", "GET", "evil.example:8767", "127.0.0.1:4000", "", "", 403},
+		{"malformed address GET", "GET", "127.0.0.1:8767", "invalid", "", "", 403},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(tc.method, "http://"+tc.host+"/v1/access/export", nil)
+			r.RemoteAddr = tc.addr
+			r.Header.Set("Origin", tc.origin)
+			r.Header.Set("Sec-Fetch-Site", tc.site)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != tc.want {
+				t.Fatalf("status = %d, want %d", w.Code, tc.want)
+			}
+			if tc.want != http.StatusOK {
+				if strings.Contains(w.Body.String(), access.Token) {
+					t.Fatal("rejected request exposed token")
+				}
+				return
+			}
+			if w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatal("export response must not be cached")
+			}
+			var got remote.AccessInfo
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got != info || strings.Contains(w.Body.String(), "private_key") || strings.Contains(w.Body.String(), "PRIVATE KEY") {
+				t.Fatal("export must return existing public access information and token only")
+			}
+		})
 	}
-	w = localRequest(h, "POST", "/v1/access/export", nil, "http://127.0.0.1:8767", "127.0.0.1:4000")
-	if w.Code != 200 || !strings.Contains(w.Body.String(), access.Token) || strings.Contains(w.Body.String(), "PRIVATE KEY") {
-		t.Fatal("export failed")
+	for _, handler := range []http.Handler{NewDaemon(local, logger, usage, nil, nil), relay.Handler()} {
+		w := localRequest(handler, "GET", "/v1/access/export", nil, "", "127.0.0.1:4000")
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("export without relay or on remote listener = %d, want 404", w.Code)
+		}
 	}
 }
 

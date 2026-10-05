@@ -152,8 +152,17 @@ func (s *Server) clients(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, out)
 }
 func (s *Server) exportAccess(w http.ResponseWriter, r *http.Request) {
-	if !requireLocal(w, r) {
+	allowed := localDeviceWrite(r)
+	if r.Method == http.MethodGet && r.Header.Get("Origin") == "" {
+		// Command-line clients omit Origin. Browser requests must still be local
+		// and must not originate from another site, including another local port.
+		site := r.Header.Get("Sec-Fetch-Site")
+		allowed = localConnection(r) && (site == "" || site == "none" || site == "same-origin")
+	}
+	if !allowed {
+		http.Error(w, "local same-origin request required", http.StatusForbidden)
 		return
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, s.relay.AccessInfo())
 }

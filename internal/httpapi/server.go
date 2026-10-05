@@ -88,6 +88,7 @@ func (s *Server) routes() http.Handler {
 	}
 	mux.HandleFunc("GET /v1/clients", s.clients)
 	if s.relay != nil {
+		mux.HandleFunc("GET /v1/access/export", s.exportAccess)
 		mux.HandleFunc("POST /v1/access/export", s.exportAccess)
 	}
 	mux.HandleFunc("/v1/status", s.status)
@@ -112,7 +113,7 @@ func (s *Server) deviceList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, items)
 }
 
-func localDeviceWrite(r *http.Request) bool {
+func localConnection(r *http.Request) bool {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return false
@@ -126,6 +127,13 @@ func localDeviceWrite(r *http.Request) bool {
 		if requestHost != "localhost" {
 			return false
 		}
+	}
+	return true
+}
+
+func localDeviceWrite(r *http.Request) bool {
+	if !localConnection(r) {
+		return false
 	}
 	origin, err := url.Parse(r.Header.Get("Origin"))
 	if err != nil || origin.Scheme != "http" || !strings.EqualFold(origin.Host, r.Host) {

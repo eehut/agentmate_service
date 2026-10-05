@@ -4,7 +4,7 @@
 
 ## 来源与连接方向
 
-在设备所在电脑的面板中添加远程来源，填写对方 HTTPS 地址、接入令牌和证书指纹。接入信息从对方本机面板显式导出；远端面板可以通过 SSH 转发访问。来源可分别启停，多项同时启用。
+在设备所在电脑的面板中添加远程来源，填写对方 HTTPS 地址、接入令牌和证书指纹。接入信息从对方本机面板显式导出，也可在对方服务器上用命令行查询；远端面板可以通过 SSH 转发访问。来源可分别启停，多项同时启用。
 
 本地来源固定为 LOCAL。远程名称为 3–8 个字母、数字或下划线，自动转大写，本机必须唯一，不能使用 LOCAL。服务节点分配 S1、S2 等短名，两个 provider 共用该来源的编号序列。设备显示 LOCAL*S1、WSL*S1 等标题，provider 使用图标辨认。短名在来源进程内保持稳定，不持久化会话。
 
@@ -66,9 +66,17 @@ Windows 命令使用 UTF-16 编码 PowerShell 包装器转发 UTF-8 stdin，Code
 | PATCH /v1/sources/{id} | 修改名称、地址、enabled、令牌或指纹 |
 | DELETE /v1/sources/{id} | 删除来源 |
 | GET /v1/clients | 订阅客户端列表 |
-| POST /v1/access/export | 显式导出接入信息，不返回私钥 |
+| GET /v1/access/export、POST /v1/access/export | 显式导出接入信息，不返回私钥；GET 支持本机无 Origin 的命令行请求 |
 | GET /v1/status、GET /v1/sessions | 汇总会话，含 source_id、source_epoch、host_label、session_short_name |
 | GET /v1/codex-usage | 来源分离的配额及带命名空间的平面列表 |
 | GET /v1/devices | 本机设备 |
+
+无显示屏服务器可通过 SSH 登录后查询（面板端口自定义时替换端口）：
+
+```sh
+curl -fsS http://127.0.0.1:8765/v1/access/export
+```
+
+GET 导出要求回环连接及本机 Host；携带 Origin 时仍须同源，浏览器跨站或跨源请求会被拒绝。响应禁止缓存。返回的是服务节点已有的接入令牌和证书指纹，与查询客户端无关；重复查询不会生成或轮换凭证。
 
 远程监听只提供 `/v2/subscriptions/register`、`stream`、`report`、`unregister`；注册使用节点令牌，后续请求使用连接租约。SSE 带启动代次与序号，快照修复回放缺口，提醒去重并受时效限制；无设备命令通道。
