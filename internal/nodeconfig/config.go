@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"agentmate/internal/remote"
 	"agentmate/internal/securestore"
@@ -16,6 +17,7 @@ import (
 
 const Schema = 1
 const DefaultHookListen = "127.0.0.1:8768"
+const DefaultSessionTimeout = 5 * time.Minute
 
 type Source struct {
 	ID          string `json:"id"`
@@ -36,6 +38,22 @@ type Config struct {
 	RemoteListen   string   `json:"remote_listen"`
 	DevicesEnabled bool     `json:"devices_enabled"`
 	DevicePorts    []string `json:"device_ports"`
+	SessionTimeout string   `json:"session_timeout,omitempty"`
+}
+
+// InactivityTimeout keeps configuration written before this setting compatible.
+func (c Config) InactivityTimeout() (time.Duration, error) {
+	if c.SessionTimeout == "" {
+		return DefaultSessionTimeout, nil
+	}
+	timeout, err := time.ParseDuration(c.SessionTimeout)
+	if err != nil {
+		return 0, fmt.Errorf("invalid session timeout: %w", err)
+	}
+	if timeout <= 0 {
+		return 0, fmt.Errorf("session timeout must be positive")
+	}
+	return timeout, nil
 }
 
 func DefaultPath(home string) string { return filepath.Join(home, ".agentmate", "config.json") }
@@ -96,6 +114,9 @@ func ValidLabel(s string) bool { return labelPattern.MatchString(s) && s != "LOC
 func Validate(c Config) error {
 	if c.Schema != Schema || len(c.NodeID) != 64 || len(c.Name) > 128 || len(c.Sources) > 32 {
 		return fmt.Errorf("invalid node configuration")
+	}
+	if _, err := c.InactivityTimeout(); err != nil {
+		return err
 	}
 	if err := LoopbackAddress(c.HookListen); err != nil {
 		return err

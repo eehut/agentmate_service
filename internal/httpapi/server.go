@@ -81,6 +81,10 @@ func (s *Server) routes() http.Handler {
 	}
 	mux.HandleFunc("GET /v1/runtime", s.runtime)
 	if s.sources != nil {
+		if s.manager != nil {
+			mux.HandleFunc("GET /v1/settings", s.settings)
+			mux.HandleFunc("PATCH /v1/settings", s.settings)
+		}
 		mux.HandleFunc("GET /v1/sources", s.sourceList)
 		mux.HandleFunc("POST /v1/sources", s.sourceList)
 		mux.HandleFunc("PATCH /v1/sources/{id}", s.sourceAction)

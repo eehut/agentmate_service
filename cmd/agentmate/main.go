@@ -101,7 +101,7 @@ Daemon options:
  -hook-listen ADDRESS   Windows loopback hooks (default 127.0.0.1:8768)
  -device-ports PORTS    Explicit serial ports; default automatic USB discovery
  -devices-enabled BOOL Enable local devices (default true)
- -session-timeout TIME  Session inactivity timeout (default 5m)
+ -session-timeout TIME  Override configured session inactivity timeout (default 5m)
  -log-level LEVEL      debug, info, warn, error
  -log-file PATH        Private runtime log
  -background           Detach Windows console
@@ -135,7 +135,7 @@ func runDaemon(args []string) {
 	listen := fs.String("listen", "", "local Web address")
 	remoteListen := fs.String("remote-listen", "", "remote HTTPS address")
 	hookListen := fs.String("hook-listen", "", "Windows local hook address")
-	timeout := fs.Duration("session-timeout", 5*time.Minute, "session inactivity timeout")
+	timeout := fs.Duration("session-timeout", nodeconfig.DefaultSessionTimeout, "override configured session inactivity timeout")
 	levelName := fs.String("log-level", "info", "log level")
 	ports := fs.String("device-ports", "", "comma-separated serial ports")
 	devicesEnabled := fs.Bool("devices-enabled", true, "enable local devices")
@@ -189,6 +189,9 @@ func runDaemon(args []string) {
 			cfg.HookListen = *hookListen
 		}
 		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "session-timeout" {
+				cfg.SessionTimeout = timeout.String()
+			}
 			if f.Name == "devices-enabled" {
 				cfg.DevicesEnabled = *devicesEnabled
 			}
@@ -204,14 +207,18 @@ func runDaemon(args []string) {
 		err = nodeconfig.Validate(cfg)
 	}
 	if err == nil {
-		err = serveUnified(*configPath, cfg, *timeout, logger)
+		err = serveUnified(*configPath, cfg, logger)
 	}
 	if err != nil {
 		logger.Error("AgentMate daemon stopped", "error", err)
 		os.Exit(1)
 	}
 }
-func serveUnified(configPath string, cfg nodeconfig.Config, timeout time.Duration, logger *slog.Logger) error {
+func serveUnified(configPath string, cfg nodeconfig.Config, logger *slog.Logger) error {
+	timeout, err := cfg.InactivityTimeout()
+	if err != nil {
+		return err
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	stop := make(chan struct{})
@@ -221,7 +228,7 @@ func serveUnified(configPath string, cfg nodeconfig.Config, timeout time.Duratio
 	go local.RunExpiry(stop, 5*time.Second)
 	usage := codexusage.New()
 	go usage.Run(stop)
-	go codexusage.RunSessionContext(stop, local)
+	go codexusage.RunSessionContext(stop, local, logger)
 	manager, err := sources.New(configPath, local, usage, logger)
 	if err != nil {
 		return fmt.Errorf("initialize sources: %w", err)

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDefaultsMigrationAndDurableReload(t *testing.T) {
@@ -36,6 +37,45 @@ func TestDefaultsMigrationAndDurableReload(t *testing.T) {
 	}
 	if strings.Contains(c.Sources[1].Token, " ") || c.Sources[1].Token == "" {
 		t.Fatal("credential lost")
+	}
+}
+
+func TestSessionTimeoutConfiguration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	c, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+	}{
+		{"", 5 * time.Minute}, // Existing configurations omit this field.
+		{"30m", 30 * time.Minute},
+		{"1.5m", 90 * time.Second},
+		{"2h", 2 * time.Hour},
+	} {
+		c.SessionTimeout = tc.value
+		got, err := c.InactivityTimeout()
+		if err != nil || got != tc.want || Validate(c) != nil {
+			t.Fatalf("timeout %q = %v, %v; want %v", tc.value, got, err, tc.want)
+		}
+		if err := securestore.Write(path, c); err != nil {
+			t.Fatal(err)
+		}
+		reloaded, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := reloaded.InactivityTimeout(); err != nil || got != tc.want {
+			t.Fatalf("reloaded timeout = %v, %v; want %v", got, err, tc.want)
+		}
+	}
+	for _, value := range []string{"0", "0m", "-5m", "30", "invalid", "999999999999h"} {
+		c.SessionTimeout = value
+		if Validate(c) == nil {
+			t.Fatalf("accepted invalid timeout %q", value)
+		}
 	}
 }
 func TestValidation(t *testing.T) {

@@ -16,6 +16,61 @@ func testManager(timeout time.Duration) *Manager {
 	return NewManager(timeout, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
+func TestChangeInactivityTimeout(t *testing.T) {
+	for _, state := range []string{model.StateWorking, model.StateThinking} {
+		t.Run(state, func(t *testing.T) {
+			m := testManager(5 * time.Minute)
+			base := time.Now()
+			m.clock = func() time.Time { return base }
+			if _, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "long", Event: model.EventWorking, Timestamp: base, TurnID: "turn-1"}); err != nil {
+				t.Fatal(err)
+			}
+			for key, session := range m.sessions {
+				session.State = state
+				m.sessions[key] = session
+			}
+			if err := m.SetInactivityTimeout(30 * time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if got := m.Expire(base.Add(6 * time.Minute)); got != 0 {
+				t.Fatal("long task expired using old timeout")
+			}
+			if got := m.Snapshot().Sessions[0]; !got.LastEventAt.Equal(base) {
+				t.Fatal("timeout change reset event timestamp")
+			}
+			if err := m.SetInactivityTimeout(10 * time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if m.Expire(base.Add(10*time.Minute)) != 1 || m.Snapshot().Sessions[0].State != model.StateStale {
+				t.Fatal("shortened timeout did not apply to existing session")
+			}
+			if err := m.SetInactivityTimeout(time.Hour); err != nil {
+				t.Fatal(err)
+			}
+			if m.Snapshot().Sessions[0].State != model.StateStale {
+				t.Fatal("timeout change reopened stale session")
+			}
+			if _, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "long", Event: model.EventCompleted, Timestamp: base.Add(11 * time.Minute), TurnID: "turn-1"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.SetInactivityTimeout(30 * time.Minute); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.Apply(model.AgentEvent{Provider: "codex", SessionID: "long", Event: model.EventWorking, Timestamp: base.Add(12 * time.Minute), TurnID: "turn-1"}); err != nil {
+				t.Fatal(err)
+			}
+			if m.Snapshot().Sessions[0].State != model.StateTaskSuccess {
+				t.Fatal("timeout change bypassed closed-turn guard")
+			}
+			for _, timeout := range []time.Duration{0, -time.Minute} {
+				if m.SetInactivityTimeout(timeout) == nil || m.InactivityTimeout() != 30*time.Minute {
+					t.Fatal("invalid timeout changed manager")
+				}
+			}
+		})
+	}
+}
+
 func TestApplyAndAggregate(t *testing.T) {
 	m := testManager(time.Minute)
 	now := time.Now()

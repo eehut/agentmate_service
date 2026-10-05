@@ -142,11 +142,10 @@ type rawLimit struct {
 }
 
 func send(conn *appServerConn, id int, method string, params any) error {
-	request := map[string]any{"id": id, "method": method}
-	if params != nil {
-		request["params"] = params
+	if params == nil {
+		params = map[string]any{}
 	}
-	return conn.writeJSON(request)
+	return conn.writeJSON(map[string]any{"id": id, "method": method, "params": params})
 }
 
 func receive(conn *appServerConn, id int) (json.RawMessage, error) {

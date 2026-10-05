@@ -155,13 +155,31 @@ func TestAccessExportIsExplicitAndLocal(t *testing.T) {
 func TestConcurrentSourceChangesPreserveAllUpdates(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	path := filepath.Join(t.TempDir(), "config.json")
-	manager, err := sources.New(path, service.NewManager(time.Minute, logger), codexusage.New(), logger)
+	local := service.NewManager(time.Minute, logger)
+	manager, err := sources.New(path, local, codexusage.New(), logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := NewUnified(nil, manager, logger, nil, nil)
+	h := NewUnified(local, manager, logger, nil, nil)
 	const count = 8
 	var workers sync.WaitGroup
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		if w := localRequest(h, "PATCH", "/v1/settings", map[string]string{"session_timeout": "30m"}, "http://127.0.0.1:8767", "127.0.0.1:4000"); w.Code != 200 {
+			t.Errorf("save settings: %d %s", w.Code, w.Body.String())
+		}
+	}()
+	workers.Add(1)
+	go func() {
+		defer workers.Done()
+		for i := 0; i < count; i++ {
+			local.Expire(time.Now())
+			if w := localRequest(h, "GET", "/v1/settings", nil, "", "127.0.0.1:4000"); w.Code != 200 {
+				t.Errorf("read settings: %d", w.Code)
+			}
+		}
+	}()
 	for i := 0; i < count; i++ {
 		workers.Add(1)
 		go func(i int) {
@@ -193,7 +211,7 @@ func TestConcurrentSourceChangesPreserveAllUpdates(t *testing.T) {
 		}
 	}
 	stored, err := nodeconfig.Load(path)
-	if err != nil || len(stored.Sources) != count {
+	if err != nil || len(stored.Sources) != count || stored.SessionTimeout != "30m0s" || local.InactivityTimeout() != 30*time.Minute {
 		t.Fatalf("persisted changes: %v %v", stored, err)
 	}
 }

@@ -43,6 +43,12 @@ type Adapter interface {
 	IsContextSupported() bool
 }
 
+// RuntimeStatusAdapter is optional for providers with an observable live status.
+// Hook-only providers keep their existing lifecycle behavior.
+type RuntimeStatusAdapter interface {
+	MapRuntimeStatus(statusType string, activeFlags []string) (string, bool)
+}
+
 var adapters = []Adapter{CodexAdapter{}, ClaudeAdapter{}}
 
 func All() []Adapter { return append([]Adapter(nil), adapters...) }
@@ -57,6 +63,26 @@ func Get(name string) (Adapter, bool) {
 }
 
 type CodexAdapter struct{}
+
+func (CodexAdapter) MapRuntimeStatus(statusType string, activeFlags []string) (string, bool) {
+	switch statusType {
+	case "active":
+		state := model.StateWorking
+		for _, flag := range activeFlags {
+			if flag == "waitingOnApproval" {
+				return model.StatePermissionRequired, true
+			}
+			if flag == "waitingOnUserInput" {
+				state = model.StateWaitingForInput
+			}
+		}
+		return state, true
+	case "idle":
+		return model.StateReady, true
+	default:
+		return "", false
+	}
+}
 
 func (CodexAdapter) Name() string             { return "codex" }
 func (CodexAdapter) DisplayName() string      { return "Codex" }

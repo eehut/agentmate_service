@@ -17,17 +17,18 @@ import (
 // Manager 是会话表。HTTP 处理和过期扫描会并发访问它，所以用读写锁保护 map。
 // Go 的 map 本身不是并发安全的，多个 goroutine 同时读写会 panic。
 type Manager struct {
-	mu          sync.RWMutex // RLock 允许多个读者；Lock 独占，用于修改。
-	nodeID      string
-	nextSession uint32
-	sessions    map[string]model.Session
-	timeout     time.Duration
-	logger      *slog.Logger
-	clock       func() time.Time
-	closedTurns map[string]map[string]string
-	isAlive     func(process.Identity) (bool, error)
-	discover    func(string, string) (process.Identity, bool)
-	changes     map[chan Change]struct{}
+	mu           sync.RWMutex // RLock 允许多个读者；Lock 独占，用于修改。
+	nodeID       string
+	nextSession  uint32
+	sessions     map[string]model.Session
+	timeout      time.Duration
+	logger       *slog.Logger
+	clock        func() time.Time
+	closedTurns  map[string]map[string]string
+	runtimeWaits map[string]string // session key -> protected turn ID
+	isAlive      func(process.Identity) (bool, error)
+	discover     func(string, string) (process.Identity, bool)
+	changes      map[chan Change]struct{}
 }
 
 // Change announces an accepted session mutation without blocking hook delivery.
@@ -81,6 +82,27 @@ func (m *Manager) notify(c Change) {
 // NewManager 返回指针。sessions 必须用 make 初始化，对 nil map 写入会 panic。
 func NewManager(timeout time.Duration, logger *slog.Logger) *Manager {
 	return &Manager{sessions: make(map[string]model.Session), closedTurns: make(map[string]map[string]string), timeout: timeout, logger: logger, clock: time.Now, isAlive: process.Alive, discover: process.Discover}
+}
+
+func (m *Manager) InactivityTimeout() time.Duration {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.timeout
+}
+
+// SetInactivityTimeout applies to subsequent expiry checks without reopening
+// stale or closed sessions or changing their last event timestamps.
+func (m *Manager) SetInactivityTimeout(timeout time.Duration) error {
+	if timeout <= 0 {
+		return fmt.Errorf("session timeout must be positive")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.timeout != timeout {
+		m.logger.Info("session inactivity timeout changed", "from", m.timeout, "to", timeout)
+		m.timeout = timeout
+	}
+	return nil
 }
 
 // Apply 把一条事件合并进会话表，并返回更新后的会话。
@@ -139,6 +161,23 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 				m.logger.Debug("session event ignored", append(sessionAttrs(s), "event", event.Event, "turn_id", event.TurnID, "reason", "closed_turn", "previous", previous)...)
 				return s, nil
 			}
+		}
+	}
+	// PreToolUse precedes an approval/input request. Its async delivery cannot
+	// mean that a request has been answered, even before the runtime observer attaches.
+	if event.Event == model.EventWorking && event.SourceHook == "PreToolUse" &&
+		(s.State == model.StatePermissionRequired || s.State == model.StateWaitingForInput) &&
+		(event.TurnID == "" || event.TurnID == s.LastTurnID) {
+		m.logger.Debug("session event ignored", append(sessionAttrs(s), "event", event.Event, "reason", "waiting_pre_tool")...)
+		return s, nil
+	}
+	if waitingTurn, ok := m.runtimeWaits[key]; ok {
+		if event.Event == model.EventStarted || event.Event == model.EventEnded || isTaskResult(event.Event) ||
+			(event.TurnID != "" && event.TurnID != waitingTurn) {
+			delete(m.runtimeWaits, key)
+		} else if event.Event == model.EventWorking || event.Event == model.EventWaitingForInput || event.Event == model.EventPermissionRequired {
+			m.logger.Debug("session event ignored", append(sessionAttrs(s), "event", event.Event, "reason", "runtime_wait")...)
+			return s, nil
 		}
 	}
 	oldState := s.State
@@ -316,6 +355,7 @@ func (m *Manager) Expire(now time.Time) int {
 				s.LastEventAt = now
 				s.ContextUsage = nil
 				s.TaskStateAt = time.Time{}
+				delete(m.runtimeWaits, key)
 				m.sessions[key] = s
 				changed++
 				m.notify(Change{Provider: s.Provider, SessionID: s.SessionID})

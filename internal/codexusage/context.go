@@ -4,23 +4,28 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net"
 	"time"
 
+	"agentmate/internal/adapter"
 	"agentmate/internal/model"
 	"agentmate/internal/service"
 )
 
-// RunSessionContext observes only threads already loaded by the shared Codex
+// RunSessionContext observes context usage and waiting states of threads already loaded by the shared Codex
 // app-server. It never starts a turn or reads Codex credentials or transcripts.
-func RunSessionContext(stop <-chan struct{}, manager *service.Manager) {
+func RunSessionContext(stop <-chan struct{}, manager *service.Manager, logger *slog.Logger) {
 	for {
 		select {
 		case <-stop:
 			return
 		default:
 		}
-		watchSessionContext(stop, manager)
+		if err := watchSessionContext(stop, manager); err != nil {
+			logger.Debug("Codex runtime monitor disconnected", "error", err)
+		}
 		for _, session := range manager.Snapshot().Sessions {
 			if session.Provider == "codex" {
 				manager.UpdateContext("codex", session.SessionID, nil)
@@ -34,14 +39,15 @@ func RunSessionContext(stop <-chan struct{}, manager *service.Manager) {
 	}
 }
 
-func watchSessionContext(stop <-chan struct{}, manager *service.Manager) {
+func watchSessionContext(stop <-chan struct{}, manager *service.Manager) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	conn, err := dialAppServer(ctx)
 	cancel()
 	if err != nil {
-		return
+		return fmt.Errorf("connect to Codex app-server: %w", err)
 	}
 	defer conn.Close()
+	defer manager.ClearRuntimeStates("codex")
 	_ = conn.SetDeadline(time.Time{})
 	observer := &contextObserver{conn: conn, manager: manager, subscribed: map[string]bool{}}
 	if _, err := observer.call("initialize", map[string]any{
@@ -51,21 +57,21 @@ func watchSessionContext(stop <-chan struct{}, manager *service.Manager) {
 			"item/commandExecution/outputDelta", "turn/diff/updated",
 		}},
 	}); err != nil {
-		return
+		return fmt.Errorf("initialize Codex runtime monitor: %w", err)
 	}
 	if err := conn.writeJSON(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
-		return
+		return fmt.Errorf("confirm Codex runtime initialization: %w", err)
 	}
 	for {
 		select {
 		case <-stop:
-			return
+			return nil
 		default:
 		}
 		if err := observer.refreshSubscriptions(); err != nil {
-			return
+			return fmt.Errorf("refresh Codex runtime subscriptions: %w", err)
 		}
-		until := time.Now().Add(10 * time.Second)
+		until := time.Now().Add(2 * time.Second)
 		for time.Now().Before(until) {
 			_ = conn.SetReadDeadline(until)
 			message, err := conn.readMessage()
@@ -73,7 +79,7 @@ func watchSessionContext(stop <-chan struct{}, manager *service.Manager) {
 				break
 			}
 			if err != nil {
-				return
+				return fmt.Errorf("read Codex runtime notification: %w", err)
 			}
 			observer.handle(message)
 		}
@@ -85,6 +91,8 @@ type contextObserver struct {
 	manager    *service.Manager
 	nextID     int
 	subscribed map[string]bool
+	turns      map[string]string
+	completed  map[string]string
 }
 
 func (o *contextObserver) call(method string, params any) (json.RawMessage, error) {
@@ -100,6 +108,7 @@ func (o *contextObserver) call(method string, params any) (json.RawMessage, erro
 			return nil, err
 		}
 		var envelope struct {
+			Method string          `json:"method"`
 			ID     *int            `json:"id"`
 			Result json.RawMessage `json:"result"`
 			Error  json.RawMessage `json:"error"`
@@ -107,13 +116,17 @@ func (o *contextObserver) call(method string, params any) (json.RawMessage, erro
 		if json.Unmarshal(data, &envelope) != nil {
 			continue
 		}
-		if envelope.ID == nil {
+		if envelope.Method != "" || envelope.ID == nil {
 			o.handle(data)
 			continue
 		}
 		if *envelope.ID == id {
 			if len(envelope.Error) != 0 && string(envelope.Error) != "null" {
-				return nil, errors.New("Codex app-server request failed")
+				var failure struct {
+					Code int `json:"code"`
+				}
+				_ = json.Unmarshal(envelope.Error, &failure)
+				return nil, fmt.Errorf("Codex app-server %s request failed (code %d)", method, failure.Code)
 			}
 			return envelope.Result, nil
 		}
@@ -131,17 +144,27 @@ func (o *contextObserver) refreshSubscriptions() error {
 	if err := json.Unmarshal(result, &loaded); err != nil {
 		return err
 	}
-	active := map[string]bool{}
+	active := map[string]string{}
 	for _, session := range o.manager.Snapshot().Sessions {
 		if session.Provider == "codex" && session.State != model.StateEnded {
-			active[session.SessionID] = true
+			active[session.SessionID] = session.LastTurnID
 		}
 	}
 	for _, id := range loaded.Data {
-		if active[id] && !o.subscribed[id] {
-			if _, err := o.call("thread/resume", map[string]string{"threadId": id}); err == nil {
+		turnID, known := active[id]
+		if !known {
+			continue
+		}
+		if !o.subscribed[id] {
+			if result, err := o.call("thread/resume", map[string]any{"threadId": id, "excludeTurns": true}); err == nil {
 				o.subscribed[id] = true
+				o.observeThread(result, turnID)
 			}
+		}
+		// Reconcile current flags after attaching and on later refreshes. This
+		// also recovers missed notifications without refreshing inactivity timers.
+		if result, err := o.call("thread/read", map[string]any{"threadId": id, "includeTurns": false}); err == nil {
+			o.observeThread(result, turnID)
 		}
 	}
 	return nil
@@ -152,7 +175,14 @@ func (o *contextObserver) handle(data []byte) {
 		Method string `json:"method"`
 		Params struct {
 			ThreadID string `json:"threadId"`
-			Item     struct {
+			Status   struct {
+				Type        string   `json:"type"`
+				ActiveFlags []string `json:"activeFlags"`
+			} `json:"status"`
+			Turn struct {
+				ID string `json:"id"`
+			} `json:"turn"`
+			Item struct {
 				Type string `json:"type"`
 			} `json:"item"`
 			TokenUsage struct {
@@ -168,6 +198,20 @@ func (o *contextObserver) handle(data []byte) {
 	}
 	id := event.Params.ThreadID
 	switch event.Method {
+	case "turn/started":
+		if o.turns == nil {
+			o.turns = make(map[string]string)
+		}
+		o.turns[id] = event.Params.Turn.ID
+		delete(o.completed, id)
+	case "turn/completed":
+		o.observeStatus(id, event.Params.Turn.ID, "idle", nil)
+		if o.completed == nil {
+			o.completed = make(map[string]string)
+		}
+		o.completed[id] = event.Params.Turn.ID
+	case "thread/status/changed":
+		o.observeStatus(id, o.turns[id], event.Params.Status.Type, event.Params.Status.ActiveFlags)
 	case "thread/tokenUsage/updated":
 		window := event.Params.TokenUsage.ModelContextWindow
 		used := event.Params.TokenUsage.Last.TotalTokens
@@ -186,11 +230,69 @@ func (o *contextObserver) handle(data []byte) {
 		o.manager.UpdateContext("codex", id, nil)
 		if event.Method == "thread/closed" {
 			delete(o.subscribed, id)
+			delete(o.turns, id)
+			delete(o.completed, id)
+			o.manager.ClearRuntimeState("codex", id)
 		}
 	case "item/completed":
 		if event.Params.Item.Type == "contextCompaction" {
 			o.manager.UpdateContext("codex", id, nil)
 		}
+	}
+}
+
+func (o *contextObserver) observeThread(data []byte, hookTurnID string) {
+	var response struct {
+		Thread struct {
+			ID     string `json:"id"`
+			Status struct {
+				Type        string   `json:"type"`
+				ActiveFlags []string `json:"activeFlags"`
+			} `json:"status"`
+			Turns []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			} `json:"turns"`
+		} `json:"thread"`
+	}
+	if json.Unmarshal(data, &response) != nil || response.Thread.ID == "" {
+		return
+	}
+	turnID := hookTurnID
+	for _, turn := range response.Thread.Turns {
+		if turn.Status == "inProgress" {
+			turnID = turn.ID
+		}
+	}
+	if o.turns == nil {
+		o.turns = make(map[string]string)
+	}
+	o.turns[response.Thread.ID] = turnID
+	o.observeStatus(response.Thread.ID, turnID, response.Thread.Status.Type, response.Thread.Status.ActiveFlags)
+}
+
+func (o *contextObserver) observeStatus(id, turnID, statusType string, flags []string) {
+	if turnID == "" {
+		for _, session := range o.manager.Snapshot().Sessions {
+			if session.Provider == "codex" && session.SessionID == id {
+				turnID = session.LastTurnID
+				break
+			}
+		}
+	}
+	if turnID != "" && o.completed[id] == turnID {
+		return
+	}
+	a, ok := adapter.Get("codex")
+	if !ok {
+		return
+	}
+	mapper, ok := a.(adapter.RuntimeStatusAdapter)
+	if !ok {
+		return
+	}
+	if state, ok := mapper.MapRuntimeStatus(statusType, flags); ok {
+		o.manager.UpdateRuntimeState(a.Name(), id, turnID, state)
 	}
 }
 

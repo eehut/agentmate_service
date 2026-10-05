@@ -47,6 +47,9 @@ func (s *Server) runtime(w http.ResponseWriter, r *http.Request) {
 	}
 	out["local"] = local
 	if s.sources != nil {
+		if s.manager != nil {
+			out["settings"] = s.settingsView()
+		}
 		v := s.sources.View()
 		out["config"] = v.Config
 		out["sources"] = v.Sources

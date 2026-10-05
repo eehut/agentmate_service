@@ -106,6 +106,12 @@
     .server-edit input { width:100%; padding:8px; border:1px solid var(--line); font:inherit; }
     .server-edit input[type=checkbox] { width:auto; }
     .server-edit button[type=submit] { justify-self:end; }
+    .session-settings { margin-bottom:28px; }
+    .session-settings form { display:flex; flex-wrap:wrap; align-items:end; gap:12px; }
+    .session-settings label { display:grid; gap:6px; font-size:13px; }
+    .session-settings input { width:160px; padding:8px; border:1px solid var(--line); font:inherit; }
+    .session-settings button { margin:0; padding:8px 12px; }
+    .session-settings button:disabled { opacity:.5; cursor:wait; }
     #access-data { width:100%; min-height:130px; padding:12px; font:12px monospace; }
     .device-dialog::backdrop { background: #182d3799; }
     .device-dialog header { display: flex; justify-content: space-between; align-items: start; gap: 15px; margin-bottom: 18px; }
@@ -160,6 +166,17 @@
       <div class="total"><strong class="total-number" id="total">—</strong><span class="total-label">个已识别会话</span></div>
       <div class="summary" id="summary"></div>
     </section>
+    <section class="session-settings" id="session-settings" aria-labelledby="session-settings-title" hidden>
+      <div class="section-head"><h2 id="session-settings-title">会话设置</h2></div>
+      <div class="device-card">
+        <form id="session-settings-form">
+          <label for="session-timeout">无响应超时（分钟）<input id="session-timeout" name="minutes" type="number" min="0" step="any" required aria-describedby="session-timeout-help"></label>
+          <button type="submit">保存</button>
+        </form>
+        <p id="session-timeout-help">本地会话在工作或思考状态下，超过此时间没有新事件将显示为“状态过期”。默认 5 分钟，长任务可调大；保存后立即生效，重启后保留。</p>
+        <p id="session-settings-result" role="status" aria-live="polite"></p>
+      </div>
+    </section>
 
     <section aria-labelledby="usage-title">
       <div class="section-head"><h2 id="usage-title">Codex 账号额度</h2><span class="sync" id="usage-sync">等待更新</span></div>
@@ -181,7 +198,7 @@
         <p>启动 Codex 或 Claude Code 后，会话会显示在这里。</p>
       </div>
     </section>
-    <footer>会话仅保存在当前进程中，连接配置保存到本机 · 每 2 秒自动更新</footer>
+    <footer>会话仅保存在当前进程中，配置保存到本机 · 每 2 秒自动更新</footer>
   </main>
   <dialog class="device-dialog" id="server-dialog" aria-labelledby="server-dialog-title">
     <header><h2 id="server-dialog-title">远程来源配置</h2><button id="server-dialog-close" type="button">关闭</button></header>
@@ -444,11 +461,51 @@
         byId("empty").hidden = sessions.length !== 0;
       }
       let runtime = null;
+      const sessionSettingsForm = byId("session-settings-form");
+      const sessionTimeoutInput = byId("session-timeout");
+      const sessionSettingsResult = byId("session-settings-result");
+      let sessionSettingsDirty = false;
+      let sessionSettingsSaving = false;
+      sessionTimeoutInput.addEventListener("input", () => {
+        sessionSettingsDirty = true;
+        sessionTimeoutInput.setCustomValidity("");
+        sessionSettingsResult.textContent = "";
+      });
+      function renderSettings(settings) {
+        byId("session-settings").hidden = !settings;
+        if (settings && !sessionSettingsDirty && !sessionSettingsSaving) sessionTimeoutInput.value = String(settings.session_timeout_minutes);
+      }
+      sessionSettingsForm.addEventListener("submit", async event => {
+        event.preventDefault();
+        const minutes = Number(sessionTimeoutInput.value);
+        sessionTimeoutInput.setCustomValidity(Number.isFinite(minutes) && minutes > 0 ? "" : "请输入大于 0 的分钟数。");
+        if (!sessionSettingsForm.reportValidity()) return;
+        const submit = sessionSettingsForm.querySelector("button[type=submit]");
+        sessionSettingsSaving = true;
+        submit.disabled = true;
+        sessionTimeoutInput.disabled = true;
+        sessionSettingsResult.textContent = "正在保存…";
+        try {
+          const response = await fetch("/v1/settings", {method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify({session_timeout:`${minutes}m`})});
+          if (!response.ok) throw new Error(await response.text());
+          const settings = await response.json();
+          sessionSettingsDirty = false;
+          sessionTimeoutInput.value = String(settings.session_timeout_minutes);
+          sessionSettingsResult.textContent = `已保存：${settings.session_timeout_minutes} 分钟，已生效。`;
+        } catch (error) {
+          sessionSettingsResult.textContent = `保存失败：${error.message}`;
+        } finally {
+          sessionSettingsSaving = false;
+          submit.disabled = false;
+          sessionTimeoutInput.disabled = false;
+        }
+      });
       const serverDialog = byId("server-dialog");
       const serverForm = byId("server-form");
       const serverLabels = {disabled:"已停用", authentication_failed:"认证失败", version_mismatch:"版本不匹配", online:"已连接", connecting:"连接中", offline:"离线", error:"连接异常", unconfigured:"待完善配置"};
       function renderRuntime(data) {
         runtime = data;
+        renderSettings(data.settings);
         const entries = data.sources || [];
         byId("server-panel-title").textContent = "来源管理";
         byId("server-add").hidden = false;

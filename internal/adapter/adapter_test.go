@@ -60,3 +60,36 @@ func TestContextCapabilities(t *testing.T) {
 		t.Fatal("incorrect context capabilities")
 	}
 }
+
+func TestCodexRuntimeWaitingStatus(t *testing.T) {
+	a, _ := Get("codex")
+	mapper, ok := a.(RuntimeStatusAdapter)
+	if !ok {
+		t.Fatal("Codex runtime status is not registered")
+	}
+	for _, tc := range []struct {
+		status string
+		flags  []string
+		want   string
+		known  bool
+	}{
+		{"active", nil, model.StateWorking, true},
+		{"active", []string{"waitingOnUserInput"}, model.StateWaitingForInput, true},
+		{"active", []string{"waitingOnApproval"}, model.StatePermissionRequired, true},
+		{"active", []string{"waitingOnUserInput", "waitingOnApproval"}, model.StatePermissionRequired, true},
+		{"active", []string{"waitingOnApproval", "waitingOnUserInput"}, model.StatePermissionRequired, true},
+		{"idle", nil, model.StateReady, true},
+		{"notLoaded", nil, "", false},
+		{"systemError", nil, "", false},
+		{"unknown", nil, "", false},
+	} {
+		got, known := mapper.MapRuntimeStatus(tc.status, tc.flags)
+		if got != tc.want || known != tc.known {
+			t.Errorf("%s %v = %q, %v; want %q, %v", tc.status, tc.flags, got, known, tc.want, tc.known)
+		}
+	}
+	claude, _ := Get("claude")
+	if _, ok := claude.(RuntimeStatusAdapter); ok {
+		t.Fatal("Codex runtime behavior leaked to Claude")
+	}
+}
