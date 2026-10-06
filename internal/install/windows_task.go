@@ -41,3 +41,16 @@ func windowsTaskScript(executable, config, logFile, taskName, userID string) str
 		"Register-ScheduledTask -TaskName $name -InputObject $task -Force | Out-Null\nStart-ScheduledTask -TaskName $name\n" +
 		"for ($i = 0; $i -lt 50; $i++) { if ((Get-ScheduledTask -TaskName $name).State -eq 'Running') { exit 0 }; Start-Sleep -Milliseconds 100 }\nthrow 'AgentMate task did not start'\n"
 }
+
+func windowsStopTasksScript(sid string) string {
+	return "$ErrorActionPreference = 'Stop'\n" +
+		"foreach ($name in @(" + powershellQuoted("AgentMate-"+sid) + ", " + powershellQuoted("AgentMate Proxy-"+sid) + ")) {\n" +
+		"  $task = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue\n" +
+		"  if (-not $task) { continue }\n" +
+		"  Export-ScheduledTask -TaskName $name | Set-Content -LiteralPath ($PSScriptRoot + '\\task-' + [DateTime]::UtcNow.Ticks + '.bak') -Encoding UTF8\n" +
+		"  if ($task.State -eq 'Running') { Stop-ScheduledTask -TaskName $name }\n" +
+		"  for ($i = 0; $i -lt 100; $i++) { if ((Get-ScheduledTask -TaskName $name).State -ne 'Running') { break }; Start-Sleep -Milliseconds 100 }\n" +
+		"  if ((Get-ScheduledTask -TaskName $name).State -eq 'Running') { throw 'AgentMate did not stop' }\n" +
+		"  Disable-ScheduledTask -TaskName $name | Out-Null\n" +
+		"}\n"
+}

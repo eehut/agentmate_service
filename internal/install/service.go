@@ -69,7 +69,11 @@ func ConfigureService(home, executable string, output io.Writer) error {
 }
 
 func runServiceCommand(ctx context.Context, name string, args ...string) (string, error) {
-	commandContext, cancel := context.WithTimeout(ctx, 10*time.Second)
+	return runServiceCommandTimeout(ctx, 10*time.Second, name, args...)
+}
+
+func runServiceCommandTimeout(ctx context.Context, timeout time.Duration, name string, args ...string) (string, error) {
+	commandContext, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	data, err := exec.CommandContext(commandContext, name, args...).CombinedOutput()
 	if err != nil {

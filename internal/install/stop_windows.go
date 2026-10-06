@@ -28,10 +28,13 @@ func stopWindowsTasks(home string) error {
 		return err
 	}
 	sid := user.User.Sid.String()
-	script := "$ErrorActionPreference='Stop'; foreach ($name in @(" + powershellQuoted("AgentMate-"+sid) + "," + powershellQuoted("AgentMate Proxy-"+sid) + ")) { $task=Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue; if ($task) { Export-ScheduledTask -TaskName $name | Set-Content -LiteralPath (" + powershellQuoted(filepath.Join(dir, "task-")) + "+[DateTime]::UtcNow.Ticks+'.bak'); Stop-ScheduledTask -TaskName $name; for ($i=0;$i -lt 100;$i++) {if ((Get-ScheduledTask -TaskName $name).State -ne 'Running'){break};Start-Sleep -Milliseconds 100}; if ((Get-ScheduledTask -TaskName $name).State -eq 'Running'){throw 'AgentMate did not stop'}; Disable-ScheduledTask -TaskName $name | Out-Null }}"
+	script := filepath.Join(dir, "stop-tasks.ps1")
+	if err = securestore.WriteBytes(script, []byte(windowsStopTasksScript(sid))); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if _, err = runServiceCommand(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script); err != nil {
+	if _, err = runServiceCommandTimeout(ctx, 25*time.Second, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script); err != nil {
 		return fmt.Errorf("stop installed task: %w", err)
 	}
 	return nil

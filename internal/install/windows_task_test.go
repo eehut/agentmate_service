@@ -19,3 +19,19 @@ func TestWindowsLoginTaskFormat(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestWindowsStopTasksScript(t *testing.T) {
+	script := windowsStopTasksScript("S-1-5-21")
+	for _, expected := range []string{
+		"AgentMate-S-1-5-21",
+		"AgentMate Proxy-S-1-5-21",
+		"$PSScriptRoot",
+		"Export-ScheduledTask",
+		"Stop-ScheduledTask",
+		"Disable-ScheduledTask",
+	} {
+		if !strings.Contains(script, expected) {
+			t.Fatalf("missing %q", expected)
+		}
+	}
+}
