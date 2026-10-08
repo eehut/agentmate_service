@@ -2,6 +2,7 @@ package device
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -145,7 +146,7 @@ func TestProjectionAndCapacity(t *testing.T) {
 	s := model.Session{Provider: "codex", SessionID: "a", State: "working", TaskRunningAt: now.Add(-15 * time.Second)}
 	p := projected{key: "s1", revision: 2, payload: sessionPayload(s), session: s}
 	got := sessionCommand(strings.Repeat("a", 32), p, now)
-	if !strings.HasSuffix(got, ",15,,,,,,LOCAL,S1") {
+	if !strings.HasSuffix(got, ",15,?,?,?,?,,LOCAL,S1") {
 		t.Fatalf("Codex context fields: %q", got)
 	}
 	s.Provider = "claude"
@@ -320,6 +321,60 @@ func TestSelectionPriorityGroupsAtCapacity(t *testing.T) {
 	for i, want := range []string{"a", "b", "c"} {
 		if got := selected(status, 3); got[i].SessionID != want {
 			t.Fatalf("attention and results must survive capacity trimming: %+v", got)
+		}
+	}
+}
+
+func TestCodexContextReconcile(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	sessions := service.NewManager(time.Minute, logger)
+	now := time.Now()
+	_, _ = sessions.Apply(model.AgentEvent{Provider: "codex", SessionID: "context", Event: model.EventStarted, Timestamp: now})
+	m, err := New(sessions, codexusage.New(), logger, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := &fakePort{answer: func(string) string { return "OK\r\n" }}
+	c := &connection{mgr: m, client: &atClient{port: port}, status: Status{MaxSessions: 1}, desired: map[string]projected{}, everSelected: map[string]bool{}}
+	for i, usage := range []*model.ContextUsage{
+		{UsedTokens: 50000, WindowTokens: 200000, UsedPercent: 25, UpdatedAt: now},
+		nil,
+	} {
+		if !sessions.UpdateContext("codex", "context", usage) {
+			t.Fatal("context update rejected")
+		}
+		port.sent = nil
+		if err := c.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		var command string
+		for _, sent := range port.sent {
+			if strings.HasPrefix(sent, "AT+SESSION=") {
+				command = sent
+			}
+		}
+		fields := strings.Split(strings.TrimSpace(strings.TrimPrefix(command, "AT+SESSION=")), ",")
+		if len(fields) != 15 {
+			t.Fatalf("missing context SESSION: %v", port.sent)
+		}
+		if fields[2] != strconv.Itoa(i+1) {
+			t.Fatalf("revision: %v", fields)
+		}
+		want := "?,?,?,?"
+		if usage != nil {
+			want = fmt.Sprintf("50000,200000,2500,%d", now.Unix())
+		}
+		if strings.Join(fields[8:12], ",") != want {
+			t.Fatalf("context: %v", fields)
+		}
+		port.sent = nil
+		if err := c.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		for _, sent := range port.sent {
+			if strings.HasPrefix(sent, "AT+SESSION=") {
+				t.Fatal("unchanged context resent")
+			}
 		}
 	}
 }

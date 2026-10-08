@@ -87,7 +87,7 @@ func (CodexAdapter) MapRuntimeStatus(statusType string, activeFlags []string) (s
 func (CodexAdapter) Name() string             { return "codex" }
 func (CodexAdapter) DisplayName() string      { return "Codex" }
 func (CodexAdapter) CLIName() string          { return "codex" }
-func (CodexAdapter) IsContextSupported() bool { return false }
+func (CodexAdapter) IsContextSupported() bool { return true }
 func (CodexAdapter) ConfigPath(home string) string {
 	return filepath.Join(home, ".codex", "hooks.json")
 }

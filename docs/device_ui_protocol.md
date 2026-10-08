@@ -19,7 +19,8 @@ host_label 为 LOCAL 或用户配置的 3–8 位大写字母、数字、下划�
 | USAGE | epoch, provider, metric_key, window_key, used_bp, reset_at, window_seconds, updated_at, reset_utc_offset_minutes |
 
 - 项目名取 CWD 最后一段；缺 CWD 时取 Project 最后一段。清除控制字符和无效 UTF-8，按字符边界截至 64 个 UTF-8 字节。只保留 ASCII 字母、数字及 `-_.~`，其他字节用 `%HH` 编码；未知项目名也保留末尾空字段。目录名变化参与 payload 比较并递增 revision。完整父路径不会发送给设备。
-- Codex 的四个 context 字段为空，Claude 的未知 context 用四个 `?`；两者都追加项目名。
+- Codex 与 Claude 的四个 context 字段在已知时发送数字，未知时发送四个 `?`；两者都追加项目名。协议保持 2，要求服务端与固件同步升级；Codex 四字段全空保留为不支持语义。
+- Codex session 页图标下方每 5 秒切换配额组（5 小时／7 天剩余）与上下文组（已用百分比、已用／窗口 token 数）；未知上下文显示灰色 `--`。
 - TIME 发送 UTC Unix 毫秒和主机当前时区偏移，响应必须是 `+TIME:<unix_ms>,<uptime_ms>,<offset>`；不接受旧的两字段响应。响应 offset 必须匹配请求。
 - USAGE 的 primary／secondary 窗口使用秒表示时长；offset 根据主机时区在 reset_at 对应时刻计算，支持重置时间跨越夏令时。reset_at 未知时 offset 为 `-`。used_bp 未知时仍保留已知窗口时长、reset_at 和 offset；采集不可用时清除设备用量。
 - 串口命令和单行响应上限为 **512 字节，包含 CRLF**；仅允许 ASCII 线上内容。打开 CH340 时释放 DTR／RTS，防止板卡持续复位；发现前仍清空启动输入。
