@@ -99,3 +99,17 @@ func TestValidation(t *testing.T) {
 		t.Fatal("public hook listener")
 	}
 }
+
+func TestExternalWebAccessAddresses(t *testing.T) {
+	for _, tc := range []struct {
+		address  string
+		external bool
+	}{
+		{"127.0.0.1:8765", false}, {"localhost:8765", false}, {"[::1]:8765", false},
+		{"0.0.0.0:8765", true}, {"[::]:8765", true}, {"192.168.1.2:8765", true}, {":8765", true},
+	} {
+		if got := ExternalAccess(tc.address); got != tc.external {
+			t.Errorf("external access for %s = %t, want %t", tc.address, got, tc.external)
+		}
+	}
+}

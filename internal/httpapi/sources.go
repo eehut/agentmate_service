@@ -27,7 +27,7 @@ func (s *Server) runtime(w http.ResponseWriter, r *http.Request) {
 	if s.relay != nil {
 		clients = s.relay.List()
 	}
-	out := map[string]any{"clients": clients, "remote_enabled": s.relay != nil}
+	out := map[string]any{"clients": clients, "remote_enabled": s.relay != nil, "can_export_access": s.relay != nil && localConnection(r)}
 	providers := []map[string]any{}
 	home, _ := os.UserHomeDir()
 	for _, a := range adapter.All() {
@@ -72,7 +72,7 @@ func (s *Server) sourceList(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, s.sources.View())
 		return
 	}
-	if !requireLocal(w, r) {
+	if !s.requireWrite(w, r) {
 		return
 	}
 	s.sourceWrites.Lock()
@@ -95,7 +95,7 @@ func (s *Server) sourceList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 201, s.sources.View())
 }
 func (s *Server) sourceAction(w http.ResponseWriter, r *http.Request) {
-	if !requireLocal(w, r) {
+	if !s.requireWrite(w, r) {
 		return
 	}
 	s.sourceWrites.Lock()

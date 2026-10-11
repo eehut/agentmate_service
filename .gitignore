@@ -1,4 +1,5 @@
 /agentmate
 /agentmate.exe
 /release/.build.*/
+/release/dist/
 /.vscode

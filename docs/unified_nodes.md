@@ -17,7 +17,7 @@
 
 账号配额按来源区分，不相加，也不假定多台机器属于同一账号。设备容量有限，按状态优先级选择会话；配额按来源和 metric 稳定排序截取现有容量。
 
-订阅客户端页列出连接到本机的节点及最近通信时间。设备设置仅在设备所在节点的面板操作，不提供远程设备控制。
+订阅客户端页列出连接到本机的节点及最近通信时间。设备设置仅在设备所在节点的面板操作，开启面板外部访问并登录后，可在局域网控制该节点的设备；节点订阅协议仍不提供设备命令。
 
 ## 安装与本地 hooks
 
@@ -56,10 +56,16 @@ Windows 命令使用 UTF-16 编码 PowerShell 包装器转发 UTF-8 stdin，Code
 
 ## API
 
-本机面板写操作要求回环连接及同源 Origin；普通配置读取不返回令牌，修改时令牌留空保留已有值。
+面板数据接口要求密码登录，写操作另外要求同源 Origin。首次设密仅允许回环连接和本机 Host；外部访问默认关闭，可在页面保存并重启后开启。普通配置读取不返回令牌，修改时令牌留空保留已有值。节点凭据导出与服务升级继续限制本机连接。Hook 使用独立的私有传输，无需面板登录；显式使用面板 HTTP hook 地址时，仅接受回环的非浏览器客户端。
 
 | 本机接口 | 用途 |
 | --- | --- |
+| GET /v1/auth | 密码设置及当前登录状态，不返回密码哈希 |
+| POST /v1/auth/setup | 首次在本机设置密码，JSON 为 password |
+| POST /v1/auth/login、POST /v1/auth/logout | 密码登录与退出；登录返回 cookie，退出接收空 JSON 对象 |
+| POST /v1/auth/password | 修改密码，需要 current_password 与 password，注销其他登录 |
+| GET /v1/web-access、PATCH /v1/web-access | 当前与保存的监听地址；PATCH 接收 external_access 布尔值，保存后需重启 |
+| POST /v1/restart | 接收空 JSON 对象，响应 202 并刷新响应后重新初始化 daemon；升级进行中返回 409 |
 | GET /v1/runtime | 节点、来源、本地采集及订阅客户端状态 |
 | GET /v1/sources | 脱敏配置及来源状态 |
 | POST /v1/sources | 创建来源；ID 自动分配 |
@@ -71,10 +77,10 @@ Windows 命令使用 UTF-16 编码 PowerShell 包装器转发 UTF-8 stdin，Code
 | GET /v1/codex-usage | 来源分离的配额及带命名空间的平面列表 |
 | GET /v1/devices | 本机设备 |
 
-无显示屏服务器可通过 SSH 登录后查询（面板端口自定义时替换端口）：
+无显示屏服务器可通过 SSH 转发打开本机面板完成首次设密。命令行先使用同源 `Origin` 调用 `POST /v1/auth/login`，将返回的 cookie 保存到私有 cookie 文件（`curl -c`），再携带 cookie 查询（面板端口自定义时替换端口）：
 
 ```sh
-curl -fsS http://127.0.0.1:8765/v1/access/export
+curl -fsS -b /path/to/private-cookie-file http://127.0.0.1:8765/v1/access/export
 ```
 
 GET 导出要求回环连接及本机 Host；携带 Origin 时仍须同源，浏览器跨站或跨源请求会被拒绝。响应禁止缓存。返回的是服务节点已有的接入令牌和证书指纹，与查询客户端无关；重复查询不会生成或轮换凭证。

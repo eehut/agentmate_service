@@ -1,0 +1,994 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="theme-color" content="#f6f3df">
+  <meta name="description" content="AgentMate 会话监视的浅色简约静态示例，使用示例数据，不连接本机服务。">
+  <title>AgentMate · 会话监视</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f4f7ee;
+      --sheet: #fffcf6;
+      --ink: #243028;
+      --muted: #6a7564;
+      --line: #e1ead6;
+      --line-strong: #c9d7bf;
+      --hover: #f3f8ec;
+      --sun: #f3c34a;
+      --leaf: #2f8f55;
+      --leaf-deep: #1f6b3c;
+      --leaf-soft: #e5f6df;
+      --teal: var(--leaf);
+      --blue: #2f74a8;
+      --blue-soft: #e5f3fb;
+      --amber: #b56d12;
+      --amber-soft: #fff1cc;
+      --green: #218a48;
+      --green-soft: #e3f6e4;
+      --red: #c45c56;
+      --red-soft: #fdeceb;
+      --quiet: #6a7564;
+      --quiet-soft: #eef3e6;
+      --shadow: 0 1px 2px rgba(47, 90, 40, 0.06);
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(880px 380px at 100% -80px, rgba(255, 214, 120, 0.55), transparent 68%),
+        radial-gradient(680px 340px at -8% -20px, rgba(176, 220, 140, 0.5), transparent 70%),
+        var(--bg);
+      color: var(--ink);
+      font: 14px/1.5 "PingFang SC", "Hiragino Sans GB", "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    button:disabled { opacity: 0.45; cursor: default; }
+    :focus-visible { outline: 2px solid var(--leaf); outline-offset: 2px; }
+    h1, h2, h3, p { margin: 0; }
+    a { color: inherit; text-underline-offset: 3px; }
+    .wrap { width: min(880px, calc(100% - 48px)); margin: 0 auto; padding: 8px 0 72px; }
+    .chrome { position: relative; }
+    .top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      padding: 16px 0 12px;
+      background: color-mix(in srgb, var(--bg) 86%, transparent);
+      backdrop-filter: blur(12px);
+    }
+    .brand { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 600; letter-spacing: -0.02em; }
+    .mark {
+      width: 22px;
+      height: 22px;
+      display: grid;
+      place-items: center;
+      border-radius: 6px;
+      background: var(--sun);
+      color: var(--leaf-deep);
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .live { display: inline-flex; align-items: center; gap: 7px; color: var(--teal); font-size: 13px; }
+    .live i, .chip i {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+    }
+    .intro { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; padding: 18px 0 4px; }
+    .title-row { display: flex; align-items: center; gap: 10px; }
+    h1 { font-size: 32px; line-height: 1.15; font-weight: 600; letter-spacing: -0.035em; }
+    .sub { margin-top: 8px; color: var(--muted); font-size: 14px; max-width: 46ch; }
+    .badge {
+      font-size: 11px;
+      color: var(--muted);
+      border: 1px solid var(--line);
+      background: var(--sheet);
+      border-radius: 999px;
+      padding: 2px 7px;
+    }
+    .stat { text-align: right; }
+    .stat strong {
+      display: block;
+      font-size: 36px;
+      line-height: 0.95;
+      font-weight: 600;
+      letter-spacing: -0.04em;
+      font-variant-numeric: tabular-nums;
+    }
+    .stat span { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
+    .tabs { display: flex; gap: 4px; margin: 22px 0 18px; }
+    .tabs button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      border-radius: 8px;
+      padding: 7px 12px;
+    }
+    .tabs button[aria-pressed="true"] {
+      background: var(--leaf-soft);
+      color: var(--leaf-deep);
+      box-shadow: 0 0 0 1px #c9e6bc, var(--shadow);
+    }
+    .quota {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 16px;
+      margin-bottom: 16px;
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .quota-item { display: inline-flex; align-items: center; gap: 8px; }
+    .quota strong { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+    .toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+    .filters, .hosts { display: flex; flex-wrap: wrap; gap: 4px 2px; }
+    .filters button, .hosts button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 10px;
+      border-radius: 7px;
+    }
+    .filters button[aria-pressed="true"], .hosts button[aria-pressed="true"] { color: var(--leaf-deep); background: var(--leaf-soft); }
+    .filters em { font-style: normal; margin-left: 4px; font-variant-numeric: tabular-nums; }
+    .sheet {
+      background: var(--sheet);
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      box-shadow: var(--shadow);
+      padding: 6px;
+    }
+    .session {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 20px 28px;
+      align-items: center;
+      padding: 16px 16px 15px;
+      border-radius: 12px;
+    }
+    .session + .session { box-shadow: inset 0 1px 0 var(--line); }
+    .session:hover { background: var(--hover); }
+    .kicker { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .provider { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+    .provider img { width: 18px; height: 18px; border-radius: 5px; background: #fff; box-shadow: inset 0 0 0 1px rgba(28, 27, 25, 0.14); }
+    .chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 22px;
+      padding: 0 8px 0 7px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: var(--quiet-soft);
+      color: var(--quiet);
+    }
+    .chip[data-tone="blue"] { background: var(--blue-soft); color: var(--blue); }
+    .chip[data-tone="amber"] { background: var(--amber-soft); color: var(--amber); }
+    .chip[data-tone="green"] { background: var(--green-soft); color: var(--green); }
+    .chip[data-tone="red"] { background: var(--red-soft); color: var(--red); }
+    .session h2 { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+    .message { margin-top: 4px; color: var(--muted); font-size: 13px; }
+    .session[data-state="permission_required"] .message,
+    .session[data-state="waiting_for_input"] .message { color: var(--amber); }
+    .side { display: grid; justify-items: end; gap: 7px; min-width: 132px; }
+    .mono { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 12px; color: var(--muted); }
+    .meter { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .meter b { font-weight: 600; color: var(--ink); }
+    .track { width: 72px; height: 4px; border-radius: 99px; background: #e4eedb; overflow: hidden; }
+    .quota .track { width: 88px; }
+    .track span { display: block; height: 100%; border-radius: inherit; background: var(--teal); }
+    .track.hot span { background: #e2a01a; }
+    .text-btn {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 2px 0;
+      font-size: 12px;
+    }
+    .text-btn:hover { color: var(--ink); }
+    .empty { text-align: center; padding: 56px 16px; color: var(--muted); }
+    .empty h2 { font-size: 16px; font-weight: 600; color: var(--ink); margin-bottom: 6px; }
+    .block { margin-top: 22px; }
+    .block:first-child { margin-top: 0; }
+    .block-head { display: flex; align-items: baseline; gap: 10px; margin: 0 2px 8px; }
+    .block-head h2 { font-size: 13px; font-weight: 500; color: var(--muted); }
+    .row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 12px 20px;
+      align-items: center;
+      padding: 14px 16px;
+      border-radius: 12px;
+    }
+    .row + .row { box-shadow: inset 0 1px 0 var(--line); }
+    .row h3 { font-size: 15px; font-weight: 600; letter-spacing: -0.02em; }
+    .quiet { margin-top: 3px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+    .warn { color: var(--red); }
+    .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
+    .check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+    .btn, .text-btn, .tabs button, .filters button, .hosts button { font-size: 13px; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-height: 32px;
+      padding: 0 11px;
+      border-radius: 8px;
+      border: 1px solid var(--line-strong);
+      background: var(--sheet);
+      white-space: nowrap;
+    }
+    .btn:hover { background: var(--hover); }
+    .btn-primary { background: var(--leaf); border-color: var(--leaf); color: #f7fff6; }
+    .btn-primary:hover { background: var(--leaf-deep); }
+    .btn-quiet { border-color: transparent; background: transparent; color: var(--muted); }
+    .btn-quiet:hover { background: var(--hover); color: var(--ink); }
+    .help { margin: 10px 2px 0; max-width: 68ch; color: var(--muted); font-size: 13px; }
+    .result { min-height: 1.4em; margin: 8px 2px 0; font-size: 13px; }
+    .result[data-tone="ok"] { color: var(--green); }
+    .result[data-tone="bad"] { color: var(--red); }
+    .inline-form, .split { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+    .field { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+    .field-row { display: flex; align-items: center; gap: 8px; }
+    input[type="text"], input[type="url"], input[type="password"], input[type="number"], select, textarea {
+      width: 100%;
+      border: 1px solid var(--line-strong);
+      background: #fff;
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    input[type="number"] { width: 120px; }
+    textarea { min-height: 132px; resize: vertical; font: 12px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+    .access { margin-top: 12px; }
+    .access p { margin-bottom: 8px; }
+    dialog {
+      width: min(440px, calc(100% - 28px));
+      max-height: min(640px, calc(100% - 28px));
+      overflow: auto;
+      padding: 22px;
+      border: 1px solid var(--line);
+      border-radius: 16px;
+      background: var(--sheet);
+      color: var(--ink);
+      box-shadow: 0 18px 50px rgba(28, 27, 25, 0.14);
+    }
+    dialog::backdrop { background: rgba(28, 27, 25, 0.32); }
+    dialog header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+    dialog h2 { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; }
+    dialog form { display: grid; gap: 12px; }
+    dialog form + form { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+    #device-dialog form { display: flex; align-items: flex-end; gap: 10px; }
+    #device-dialog form .field { flex: 1; min-width: 0; }
+    #device-dialog form .dialog-actions { margin-top: 0; }
+    #device-caption { margin: 0 0 16px; }
+    dialog input[type="number"], dialog select { width: 100%; }
+    dialog .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+    dl { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px 12px; margin: 0; font-size: 13px; }
+    dt { color: var(--muted); }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    code {
+      display: block;
+      margin-top: 14px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--hover);
+      font: 12px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      overflow-wrap: anywhere;
+    }
+    .note { margin-top: 12px; color: var(--muted); font-size: 12px; }
+    footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 28px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    @media (max-width: 720px) {
+      .wrap {
+        width: min(100% - 24px, 880px);
+        padding: 0 0 28px;
+        padding-bottom: max(28px, env(safe-area-inset-bottom));
+      }
+      .chrome {
+        position: sticky;
+        top: 0;
+        z-index: 3;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 8px;
+        margin: 0 -4px 12px;
+        padding: max(8px, env(safe-area-inset-top)) 4px 8px;
+        background: color-mix(in srgb, var(--bg) 90%, white);
+        backdrop-filter: blur(14px);
+      }
+      .top { display: contents; }
+      .brand { grid-column: 1; grid-row: 1; }
+      .live { grid-column: 3; grid-row: 1; justify-self: end; font-size: 12px; white-space: nowrap; }
+      .brand-name, .intro { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+      footer { display: none; }
+      .tabs { grid-column: 2; grid-row: 1; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; margin: 0; }
+      .tabs button { min-height: 40px; padding: 8px 4px; }
+      .toolbar { flex-direction: row; flex-wrap: nowrap; align-items: center; overflow-x: auto; gap: 4px; margin-bottom: 8px; }
+      .filters, .hosts { flex-wrap: nowrap; overflow-x: auto; gap: 4px; }
+      .filters button, .hosts button, .btn { min-height: 40px; flex: none; }
+      .session, .row { grid-template-columns: 1fr; gap: 10px; }
+      .session { padding: 14px 12px; }
+      .side, .actions { justify-items: start; justify-content: flex-start; min-width: 0; }
+      .side { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+      #device-dialog form { flex-direction: column; align-items: stretch; }
+      #device-dialog form .dialog-actions { justify-content: flex-start; }
+      dialog { width: min(440px, calc(100% - 20px)); padding: 16px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="chrome">
+      <header class="top">
+        <div class="brand"><span class="mark" aria-hidden="true">A</span><span class="brand-name">AgentMate</span></div>
+        <div class="live" role="status"><i aria-hidden="true"></i><span>实时连接</span></div>
+      </header>
+      <div class="intro">
+        <div>
+          <div class="title-row"><h1 id="page-title">会话监视</h1><span class="badge">示例</span></div>
+          <p class="sub" id="page-sub">查看这台设备上 Agent 会话的当前状态。</p>
+        </div>
+        <p class="stat" id="page-stat"><strong>6</strong><span>个已识别会话</span></p>
+      </div>
+      <nav class="tabs" aria-label="页面">
+        <button type="button" data-view="sessions" aria-pressed="true">会话</button>
+        <button type="button" data-view="sources" aria-pressed="false">来源</button>
+        <button type="button" data-view="devices" aria-pressed="false">设备</button>
+        <button type="button" data-view="settings" aria-pressed="false">设置</button>
+      </nav>
+    </div>
+    <main id="stage"></main>
+    <footer><span>静态示例 · 不会连接或修改本机服务</span><span>会话 · 来源 · 设备 · 设置</span></footer>
+  </div>
+
+  <dialog id="detail-dialog" aria-labelledby="detail-title">
+    <header>
+      <h2 id="detail-title">会话详情</h2>
+      <button type="button" class="btn btn-quiet" data-close>关闭</button>
+    </header>
+    <div id="detail-body"></div>
+  </dialog>
+
+  <dialog id="source-dialog" aria-labelledby="source-title">
+    <header>
+      <h2 id="source-title">远程来源</h2>
+      <button type="button" class="btn btn-quiet" data-close>关闭</button>
+    </header>
+    <form id="source-form">
+      <input name="id" type="hidden">
+      <label class="field">主机短名
+        <input name="name" minlength="3" maxlength="8" pattern="[A-Za-z0-9_]{3,8}" placeholder="WSL / SERVER01" required>
+      </label>
+      <label class="field field-row"><input name="enabled" type="checkbox" checked>启用来源</label>
+      <label class="field">HTTPS 地址
+        <input name="url" type="url" placeholder="https://127.0.0.1:8766" required>
+      </label>
+      <label class="field">访问令牌
+        <input name="token" type="password" autocomplete="new-password" placeholder="已有令牌时留空保留">
+      </label>
+      <label class="field">证书 SHA-256 指纹
+        <input name="fingerprint" minlength="64" maxlength="64" spellcheck="false">
+      </label>
+      <p class="note">名称为 3–8 个字母、数字或下划线。LOCAL 为本地保留名称。此处只更新示例页面。</p>
+      <div class="dialog-actions"><button class="btn btn-primary" type="submit">保存</button></div>
+      <p class="result" id="source-result" role="status"></p>
+    </form>
+  </dialog>
+
+  <dialog id="device-dialog" aria-labelledby="device-title">
+    <header>
+      <h2 id="device-title">设备配置</h2>
+      <button type="button" class="btn btn-quiet" data-close>关闭</button>
+    </header>
+    <p class="quiet" id="device-caption"></p>
+    <form data-setting="tft_brightness">
+      <label class="field">屏幕背光亮度（%）
+        <input name="value" type="number" min="0" max="100" step="1" required>
+      </label>
+      <div class="dialog-actions"><button class="btn" type="submit">设置</button></div>
+    </form>
+    <form data-setting="led_brightness">
+      <label class="field">RGB 灯环亮度（%）
+        <input name="value" type="number" min="0" max="100" step="1" required>
+      </label>
+      <div class="dialog-actions"><button class="btn" type="submit">设置</button></div>
+    </form>
+    <form data-setting="rotation">
+      <label class="field">屏幕旋转
+        <select name="value">
+          <option value="0">0°</option>
+          <option value="90">90°</option>
+          <option value="180">180°</option>
+          <option value="270">270°</option>
+        </select>
+      </label>
+      <div class="dialog-actions"><button class="btn" type="submit">设置</button></div>
+    </form>
+    <div class="actions" style="justify-content:flex-start;margin-top:8px">
+      <button type="button" class="btn" data-show-info="10">显示设备信息（10 秒）</button>
+      <button type="button" class="btn" data-show-info="0">关闭设备信息</button>
+    </div>
+    <p class="result" id="device-result" role="status"></p>
+    <p class="note">静态预览：设置不会发送到实际设备。</p>
+  </dialog>
+
+  <script>
+    (() => {
+      "use strict";
+      const icons = {
+        codex: "../../internal/httpapi/images/codex.svg",
+        claude: "../../internal/httpapi/images/claude.svg"
+      };
+      const labels = {
+        working: "工作中", thinking: "思考中", permission_required: "等待授权", waiting_for_input: "等待输入",
+        task_success: "任务完成", task_canceled: "任务取消", task_failed: "任务失败",
+        ready: "就绪", initializing: "初始化中", stale: "状态过期", ended: "已结束", offline: "离线"
+      };
+      const tones = {
+        working: "blue", thinking: "blue", initializing: "blue",
+        permission_required: "amber", waiting_for_input: "amber", task_canceled: "amber", stale: "amber",
+        ready: "green", task_success: "green", task_failed: "red"
+      };
+      const order = ["permission_required", "waiting_for_input", "thinking", "working", "stale", "task_failed", "task_canceled", "task_success", "ready", "initializing", "offline", "ended"];
+      const attention = new Set(["permission_required", "waiting_for_input", "task_failed", "stale"]);
+      const running = new Set(["working", "thinking", "initializing"]);
+      const resultLabels = { completed: "已完成", cancelled: "已取消", failed: "失败" };
+      const sourceLabels = { disabled: "已停用", authentication_failed: "认证失败", version_mismatch: "版本不匹配", online: "已连接", connecting: "连接中", offline: "离线", error: "连接异常" };
+      const deviceLabels = { probing: "识别中", online: "在线", degraded: "连接异常", offline: "设备未连接", ejecting: "正在释放串口", released: "已移除，可烧录" };
+      const pages = {
+        sessions: ["会话监视", "查看这台设备上 Agent 会话的当前状态。"],
+        sources: ["来源管理", "查看本地与远程 Agent 会话的连接，并管理订阅客户端。"],
+        devices: ["ESP32 设备", "本机 USB 直连的设备、串口状态与显示设置。"],
+        settings: ["服务设置", "调整会话超时，并检查本机服务的稳定版更新。"]
+      };
+
+      const sessions = [
+        { id: "s2", provider: "claude", host: "LOCAL", short: "S2", state: "permission_required", project: "dashboard_web", sessionId: "0199c3a2-7f10-7c2a-9b11-local-s2", cwd: "~/work/dashboard_web", context: { percent: 81.4, used: 132400, window: 162800 }, seen: "刚刚", event: "PermissionRequest", message: "等待批准执行构建命令", command: "npm run build" },
+        { id: "s1", provider: "codex", host: "LOCAL", short: "S1", state: "working", project: "agentmate_service", sessionId: "0199c2e1-11aa-70b2-8c44-local-s1", cwd: "~/work/agentmate_service", context: { percent: 32.0, used: 41800, window: 130600 }, seen: "2 秒前", event: "PostToolUse", message: "正在完善服务更新流程" },
+        { id: "h1", provider: "codex", host: "HSVR", short: "S1", state: "thinking", project: "agentmate_esp32", sessionId: "0199c1b0-88de-71aa-90ef-hsvr-s1", cwd: "~/projects/agentmate_esp32", context: { percent: 46.2, used: 60300, window: 130600 }, seen: "5 秒前", event: "AgentThought", message: "正在分析设备状态同步" },
+        { id: "s3", provider: "claude", host: "LOCAL", short: "S3", state: "waiting_for_input", project: "notes_app", sessionId: "0199b8aa-22c1-6e10-a901-local-s3", cwd: "~/work/notes_app", context: { percent: 24.0, used: 31200, window: 130000 }, seen: "1 分钟前", event: "UserPromptSubmit", message: "需要补充接口字段说明" },
+        { id: "h2", provider: "codex", host: "HSVR", short: "S2", state: "task_success", project: "api_gateway", sessionId: "0199a044-90ab-6d22-b310-hsvr-s2", cwd: "~/services/api_gateway", context: { percent: 57.8, used: 75500, window: 130600 }, seen: "今天 14:02", event: "Stop", message: "任务已完成，检查通过", lastTask: { status: "completed", at: "今天 14:02", message: "测试通过" } },
+        { id: "s4", provider: "claude", host: "LOCAL", short: "S4", state: "ended", project: "docs_toolkit", sessionId: "01998f10-44ce-6a77-8120-local-s4", cwd: "~/work/docs_toolkit", context: null, seen: "14 分钟前", event: "SessionEnd", message: "会话已结束" }
+      ];
+      const sources = [
+        { id: "hsvr", name: "HSVR", enabled: true, state: "online", url: "https://192.168.1.20:8766", token: "", fingerprint: "ab".repeat(32), lastSeen: "30 秒前", error: "" },
+        { id: "office", name: "OFFICE", enabled: true, state: "authentication_failed", url: "https://10.0.0.8:8766", token: "", fingerprint: "cd".repeat(32), lastSeen: "昨天 18:40", error: "访问令牌被拒绝" }
+      ];
+      const clients = [
+        { name: "MacBook Air", online: true, active: true, lastSeen: "刚刚" }
+      ];
+      const devices = [
+        { id: "AM7F3C21A0", model: "AgentMate", state: "online", firmware: "1.4.2", slots: 8, port: "/dev/cu.usbmodem1101", heartbeat: "刚刚", settings: { tft_brightness: 60, led_brightness: 40, rotation: 0 }, message: "" },
+        { id: "AM19B04CE2", model: "AgentMate", state: "released", firmware: "1.4.0", slots: 8, port: "", heartbeat: "12 分钟前", settings: { tft_brightness: 80, led_brightness: 50, rotation: 90 }, message: "" }
+      ];
+      const localProviders = [
+        { name: "Codex", detected: true, hooks: true },
+        { name: "Claude Code", detected: true, hooks: false }
+      ];
+      const state = {
+        view: "sessions",
+        filter: "all",
+        host: "all",
+        accessOpen: false,
+        copied: false,
+        timeout: 5,
+        settingsResult: "",
+        settingsTone: "",
+        version: "0.4.0",
+        latest: "0.4.1",
+        platform: "darwin/arm64",
+        checked: "今天 15:02",
+        updateMessage: "发现新版本",
+        updateTone: "",
+        canUpgrade: true,
+        upgrading: false,
+        deviceId: ""
+      };
+      let upgradeTimer = 0;
+
+      const stage = document.getElementById("stage");
+      const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+      const rank = (item) => { const i = order.indexOf(item.state); return i < 0 ? order.length : i; };
+      const providerName = (key) => key === "claude" ? "Claude Code" : "Codex";
+      const contextText = (session) => {
+        if (!session.context) return "未知";
+        const used = Math.round(session.context.used).toLocaleString("zh-CN");
+        const total = Math.round(session.context.window).toLocaleString("zh-CN");
+        return `${session.context.percent.toFixed(1)}% · ${used} / ${total} tokens`;
+      };
+
+      function pool() {
+        return sessions.filter((item) => state.host === "all" || item.host === state.host);
+      }
+      function matches(item) {
+        if (state.filter === "attention") return attention.has(item.state);
+        if (state.filter === "running") return running.has(item.state);
+        if (state.filter === "other") return !attention.has(item.state) && !running.has(item.state);
+        return true;
+      }
+      function chip(label, tone) {
+        return `<span class="chip"${tone ? ` data-tone="${tone}"` : ""}><i aria-hidden="true"></i>${esc(label)}</span>`;
+      }
+      function meter(percent) {
+        if (percent == null) return `<span class="meter"><b>—</b></span>`;
+        const hot = percent >= 80 ? " hot" : "";
+        return `<span class="meter"><b>${percent.toFixed(0)}%</b><span class="track${hot}" role="progressbar" aria-label="上下文占用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent.toFixed(0)}"><span style="width:${percent}%"></span></span></span>`;
+      }
+
+      function renderChrome() {
+        const [title, sub] = pages[state.view];
+        document.getElementById("page-title").textContent = title;
+        document.getElementById("page-sub").textContent = sub;
+        document.querySelectorAll(".tabs button").forEach((button) => {
+          const on = button.dataset.view === state.view;
+          button.setAttribute("aria-pressed", String(on));
+          if (on) button.setAttribute("aria-current", "page");
+          else button.removeAttribute("aria-current");
+        });
+        const stat = document.getElementById("page-stat");
+        if (state.view === "sessions") {
+          stat.innerHTML = `<strong>${pool().length}</strong><span>个已识别会话</span>`;
+        } else if (state.view === "sources") {
+          const online = 1 + sources.filter((item) => item.enabled && item.state === "online").length;
+          stat.innerHTML = `<strong>${online}</strong><span>个来源在线</span>`;
+        } else if (state.view === "devices") {
+          stat.innerHTML = `<strong>${devices.filter((item) => item.state === "online").length}</strong><span>台设备在线</span>`;
+        } else {
+          stat.innerHTML = `<strong>${esc(state.version)}</strong><span>当前版本</span>`;
+        }
+      }
+
+      function renderSessions() {
+        const all = pool();
+        const hosts = ["all", ...new Set(sessions.map((item) => item.host))];
+        const counts = {
+          all: all.length,
+          attention: all.filter((item) => attention.has(item.state)).length,
+          running: all.filter((item) => running.has(item.state)).length,
+          other: all.filter((item) => !attention.has(item.state) && !running.has(item.state)).length
+        };
+        const shown = all.filter(matches).sort((a, b) => rank(a) - rank(b));
+        const filters = [
+          ["all", "全部"],
+          ["attention", "需关注"],
+          ["running", "进行中"],
+          ["other", "其他"]
+        ].map(([key, label]) => `<button type="button" data-filter="${key}" aria-pressed="${state.filter === key}">${label}<em>${counts[key]}</em></button>`).join("");
+        const hostButtons = hosts.map((host) => `<button type="button" data-host="${host}" aria-pressed="${state.host === host}">${host === "all" ? "全部来源" : esc(host)}</button>`).join("");
+        const rows = shown.map((item) => `
+          <article class="session" data-state="${item.state}">
+            <div>
+              <div class="kicker">
+                <span class="provider"><img src="${icons[item.provider]}" alt="">${providerName(item.provider)}</span>
+                ${chip(labels[item.state], tones[item.state] || "")}
+              </div>
+              <h2>${esc(item.project)}</h2>
+              <p class="message">${esc(item.message)}</p>
+            </div>
+            <div class="side">
+              <span class="mono">${esc(item.host)} · ${esc(item.short)}</span>
+              ${meter(item.context && item.context.percent)}
+              <span class="mono">${esc(item.seen)}</span>
+              <button type="button" class="text-btn" data-session="${item.id}">详情</button>
+            </div>
+          </article>`).join("");
+        const empty = `<div class="empty"><h2>还没有识别到会话</h2><p>当前筛选下没有会话。</p><p style="margin-top:14px"><button type="button" class="btn" data-filter="all">显示全部状态</button></p></div>`;
+        return `
+          <div class="quota" aria-label="Codex 账号额度">
+            <span>Codex 额度</span>
+            <span class="quota-item">五小时 <strong>34%</strong><span class="track" role="progressbar" aria-label="五小时额度已用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="34"><span style="width:34%"></span></span></span>
+            <span class="quota-item">七天 <strong>62%</strong><span class="track" role="progressbar" aria-label="七天额度已用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="62"><span style="width:62%"></span></span></span>
+            <span>五小时约 2 小时后重置</span>
+          </div>
+          <div class="toolbar">
+            <div class="filters" aria-label="按状态筛选">${filters}</div>
+            <div class="hosts" aria-label="按来源筛选">${hostButtons}</div>
+          </div>
+          <div class="sheet">${rows || empty}</div>`;
+      }
+
+      function renderSources() {
+        const enabled = sources.filter((item) => item.enabled).length;
+        const localRows = localProviders.map((item) => `<p class="quiet">${esc(item.name)} · ${item.detected ? "已检测到" : "未检测到"} · ${item.hooks ? "hooks 已配置" : "hooks 未配置"}</p>`).join("");
+        const remoteRows = sources.map((item) => {
+          const label = item.enabled ? (sourceLabels[item.state] || item.state) : "已停用";
+          const tone = item.state === "online" && item.enabled ? "green" : (item.error ? "red" : "");
+          return `
+            <article class="row">
+              <div>
+                <h3>${esc(item.name)}</h3>
+                <p class="quiet">${esc(item.url)}</p>
+                <p class="quiet">${chip(label, tone)} <span style="margin-left:8px">最近通信 ${esc(item.lastSeen)}</span></p>
+                ${item.error ? `<p class="quiet warn">${esc(item.error)}</p>` : ""}
+              </div>
+              <div class="actions">
+                <label class="check"><input type="checkbox" data-toggle-source="${esc(item.id)}" ${item.enabled ? "checked" : ""}>启用</label>
+                <button type="button" class="btn" data-edit-source="${esc(item.id)}">编辑</button>
+                <button type="button" class="btn btn-quiet" data-delete-source="${esc(item.id)}">删除</button>
+              </div>
+            </article>`;
+        }).join("") || `<div class="empty"><h2>还没有远程来源</h2><p>添加后，其他节点上的会话会显示在会话页。</p></div>`;
+        const clientRows = clients.map((item) => `
+          <article class="row">
+            <div>
+              <h3>${esc(item.name)}</h3>
+              <p class="quiet">${item.online ? "在线" : "离线"} · ${item.active ? "正在使用本机来源" : "未启用本机来源"}</p>
+              <p class="quiet">最近通信 ${esc(item.lastSeen)}</p>
+            </div>
+          </article>`).join("") || `<p class="quiet" style="padding:14px 16px">暂无订阅客户端</p>`;
+        const access = state.accessOpen ? `
+          <div class="access">
+            <p class="quiet">其他节点使用本机可达的 HTTPS 地址（默认端口 8766）。下面的令牌和证书指纹仅用于配置远程来源。</p>
+            <textarea id="access-data" readonly aria-label="节点接入信息">${esc(accessText())}</textarea>
+          </div>` : "";
+        return `
+          <section class="block">
+            <div class="block-head"><h2>本地来源</h2><span class="mono">始终开启</span></div>
+            <div class="sheet"><article class="row"><div><h3>LOCAL</h3><p class="quiet">本地 hook 接口始终开启 · 最后上报 1 分钟前</p>${localRows}</div></article></div>
+          </section>
+          <section class="block">
+            <div class="block-head"><h2>远程来源</h2><span class="mono">${enabled} / ${sources.length} 启用</span></div>
+            <div class="sheet">${remoteRows}</div>
+            <div class="actions" style="justify-content:flex-start;margin-top:10px">
+              <button type="button" class="btn" data-edit-source="">添加远程来源</button>
+              <button type="button" class="btn" data-access>查看节点接入信息</button>
+              <button type="button" class="btn" data-copy ${state.accessOpen ? "" : "hidden"}>${state.copied ? "已复制" : "复制接入信息"}</button>
+            </div>
+            ${access}
+          </section>
+          <section class="block">
+            <div class="block-head"><h2>订阅客户端</h2></div>
+            <div class="sheet">${clientRows}</div>
+          </section>`;
+      }
+
+      function accessText() {
+        return JSON.stringify({
+          url: "https://127.0.0.1:8766",
+          token: "am_example_token",
+          fingerprint: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }, null, 2);
+      }
+
+      function renderDevices() {
+        const rows = devices.map((item) => {
+          const tone = item.state === "online" ? "green" : "";
+          const port = item.port ? `端口 ${item.port}` : "未连接";
+          const buttons = [];
+          if (item.state === "online") buttons.push(`<button type="button" class="btn" data-configure="${esc(item.id)}">配置设备</button>`);
+          if (item.state === "online") buttons.push(`<button type="button" class="btn" data-eject="${esc(item.id)}">安全移除</button>`);
+          if (item.state === "released") buttons.push(`<button type="button" class="btn" data-reconnect="${esc(item.id)}">重新连接</button>`);
+          return `
+            <article class="row">
+              <div>
+                <h3>${esc(item.model)} · ${esc(item.id.slice(-8))}</h3>
+                <p class="quiet">${chip(deviceLabels[item.state] || item.state, tone)} <span style="margin-left:8px">固件 ${esc(item.firmware)} · 会话槽 ${item.slots}</span></p>
+                <p class="quiet">${esc(port)} · 最近心跳 ${esc(item.heartbeat)} · 本机 USB 直连</p>
+                ${item.state === "released" ? `<p class="quiet">串口已释放。烧录完成后可点击“重新连接”，或拔出再插入。</p>` : ""}
+                ${item.message ? `<p class="result" data-tone="ok">${esc(item.message)}</p>` : ""}
+              </div>
+              <div class="actions">${buttons.join("")}</div>
+            </article>`;
+        }).join("");
+        return `
+          <section class="block">
+            <div class="block-head"><h2>已识别设备</h2><span class="mono">${devices.length} 台</span></div>
+            <div class="sheet">${rows}</div>
+          </section>`;
+      }
+
+      function renderSettings() {
+        return `
+          <section class="block">
+            <div class="block-head"><h2>会话设置</h2></div>
+            <div class="sheet"><div class="row"><div style="width:100%">
+              <form class="inline-form" id="timeout-form">
+                <label class="field">无响应超时（分钟）
+                  <input name="minutes" type="number" min="1" step="1" value="${state.timeout}" required>
+                </label>
+                <button class="btn btn-primary" type="submit">保存</button>
+              </form>
+              <p class="help">本地会话在工作或思考状态下，超过此时间没有新事件将显示为“状态过期”。默认 5 分钟，长任务可调大。示例页面只保存在当前预览中。</p>
+              <p class="result" data-tone="${esc(state.settingsTone)}" role="status">${esc(state.settingsResult)}</p>
+            </div></div></div>
+          </section>
+          <section class="block">
+            <div class="block-head"><h2>服务更新</h2></div>
+            <div class="sheet"><div class="row"><div>
+              <h3>当前 ${esc(state.version)} · ${esc(state.platform)}</h3>
+              <p class="quiet">最新稳定版 ${esc(state.latest)} · 上次检查 ${esc(state.checked)}</p>
+              <p class="quiet"><a href="https://git.eehut.com/agentmate/agentmate_release" target="_blank" rel="noopener noreferrer">发布说明</a></p>
+              <p class="result" data-tone="${esc(state.updateTone)}" role="status">${esc(state.updateMessage)}</p>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn" data-check ${state.upgrading ? "disabled" : ""}>检查更新</button>
+              ${state.canUpgrade ? `<button type="button" class="btn btn-primary" data-upgrade ${state.upgrading ? "disabled" : ""}>升级服务</button>` : ""}
+            </div></div></div>
+          </section>`;
+      }
+
+      function render() {
+        renderChrome();
+        const view = { sessions: renderSessions, sources: renderSources, devices: renderDevices, settings: renderSettings }[state.view];
+        stage.innerHTML = view();
+      }
+
+      function openDetail(id) {
+        const item = sessions.find((session) => session.id === id);
+        if (!item) return;
+        document.getElementById("detail-title").textContent = item.project;
+        const task = item.lastTask && resultLabels[item.lastTask.status]
+          ? `<dt>上次任务</dt><dd>${esc(resultLabels[item.lastTask.status])} · ${esc(item.lastTask.at)}</dd>${item.lastTask.message ? `<dt>结果详情</dt><dd>${esc(item.lastTask.message)}</dd>` : ""}`
+          : "";
+        document.getElementById("detail-body").innerHTML = `
+          <dl>
+            <dt>状态</dt><dd>${esc(labels[item.state])}</dd>
+            <dt>来源</dt><dd>${providerName(item.provider)} · ${esc(item.host)} · ${esc(item.short)}</dd>
+            <dt>会话</dt><dd class="mono">${esc(item.sessionId)}</dd>
+            <dt>目录</dt><dd>${esc(item.cwd)}</dd>
+            <dt>上下文</dt><dd>${esc(contextText(item))}</dd>
+            <dt>最近更新</dt><dd>${esc(item.seen)}</dd>
+            ${task}
+            <dt>事件</dt><dd>${esc(item.event)}</dd>
+            <dt>消息</dt><dd>${esc(item.message)}</dd>
+          </dl>
+          ${item.command ? `<code>${esc(item.command)}</code><p class="note">请在对应的 Claude Code 会话中确认此请求。</p>` : ""}`;
+        document.getElementById("detail-dialog").showModal();
+      }
+
+      function openSource(id) {
+        const form = document.getElementById("source-form");
+        const item = sources.find((source) => source.id === id);
+        form.reset();
+        document.getElementById("source-result").textContent = "";
+        document.getElementById("source-result").removeAttribute("data-tone");
+        document.getElementById("source-title").textContent = item ? "编辑远程来源" : "添加远程来源";
+        form.elements.id.value = item ? item.id : "";
+        form.elements.name.value = item ? item.name : "";
+        form.elements.url.value = item ? item.url : "";
+        form.elements.fingerprint.value = item ? item.fingerprint : "";
+        form.elements.token.value = "";
+        form.elements.enabled.checked = item ? item.enabled : true;
+        document.getElementById("source-dialog").showModal();
+      }
+
+      function openDevice(id) {
+        const item = devices.find((device) => device.id === id);
+        if (!item || item.state !== "online") return;
+        state.deviceId = id;
+        document.getElementById("device-title").textContent = "设备配置";
+        document.getElementById("device-caption").textContent = `${item.model} · ${item.id.slice(-8)}`;
+        const result = document.getElementById("device-result");
+        result.textContent = "";
+        result.removeAttribute("data-tone");
+        const dialog = document.getElementById("device-dialog");
+        for (const form of dialog.querySelectorAll("form")) form.elements.value.value = String(item.settings[form.dataset.setting]);
+        dialog.showModal();
+      }
+
+      document.querySelector(".tabs").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-view]");
+        if (!button) return;
+        state.view = button.dataset.view;
+        render();
+      });
+
+      stage.addEventListener("click", async (event) => {
+        const button = event.target.closest("button");
+        if (!button || !stage.contains(button)) return;
+        if (button.dataset.filter) {
+          state.filter = button.dataset.filter;
+          render();
+          return;
+        }
+        if (button.dataset.host) {
+          state.host = button.dataset.host;
+          render();
+          return;
+        }
+        if (button.dataset.session) return openDetail(button.dataset.session);
+        if ("editSource" in button.dataset) return openSource(button.dataset.editSource);
+        if (button.dataset.deleteSource) {
+          const item = sources.find((source) => source.id === button.dataset.deleteSource);
+          if (item && confirm(`删除来源 ${item.name}？此操作只影响示例页面。`)) {
+            sources.splice(sources.indexOf(item), 1);
+            render();
+          }
+          return;
+        }
+        if (button.dataset.access) {
+          state.accessOpen = true;
+          state.copied = false;
+          render();
+          return;
+        }
+        if (button.dataset.copy) {
+          const data = document.getElementById("access-data");
+          try {
+            await navigator.clipboard.writeText(data.value);
+            state.copied = true;
+          } catch (_) {
+            data.focus();
+            data.select();
+            state.copied = false;
+          }
+          render();
+          return;
+        }
+        if (button.dataset.configure) return openDevice(button.dataset.configure);
+        if (button.dataset.eject) {
+          const item = devices.find((device) => device.id === button.dataset.eject);
+          if (!item) return;
+          item.state = "released";
+          item.port = "";
+          item.message = "串口已释放。";
+          if (state.deviceId === item.id) document.getElementById("device-dialog").close();
+          render();
+          return;
+        }
+        if (button.dataset.reconnect) {
+          const item = devices.find((device) => device.id === button.dataset.reconnect);
+          if (!item) return;
+          item.state = "online";
+          item.port = "/dev/cu.usbmodem1101";
+          item.heartbeat = "刚刚";
+          item.message = "已恢复自动连接，正在等待设备上线。";
+          render();
+          return;
+        }
+        if (button.dataset.check) {
+          state.checked = "刚刚";
+          state.updateMessage = state.canUpgrade ? "发现新版本" : "当前已是最新稳定版或更新版本";
+          state.updateTone = "ok";
+          render();
+          return;
+        }
+        if (button.dataset.upgrade) {
+          if (!state.canUpgrade || state.upgrading) return;
+          if (!confirm(`升级到 ${state.latest}？监控会短暂中断，内存中的会话状态会清空，Agent 本身继续运行。设备固件不会升级。\n\n此为静态示例，不会真正升级。`)) return;
+          const steps = ["正在下载", "正在校验", "正在安装", "等待服务重启", "升级成功 · 示例预览，服务并未重启"];
+          let index = 0;
+          state.upgrading = true;
+          window.clearInterval(upgradeTimer);
+          const tick = () => {
+            state.updateMessage = index === steps.length - 1 ? steps[index] : `${steps[index]} · ${state.latest}`;
+            state.updateTone = index === steps.length - 1 ? "ok" : "";
+            if (index === steps.length - 1) {
+              state.upgrading = false;
+              state.version = state.latest;
+              state.canUpgrade = false;
+              window.clearInterval(upgradeTimer);
+            }
+            index += 1;
+            render();
+          };
+          tick();
+          upgradeTimer = window.setInterval(tick, 700);
+        }
+      });
+
+      stage.addEventListener("change", (event) => {
+        const input = event.target.closest("[data-toggle-source]");
+        if (!input) return;
+        const item = sources.find((source) => source.id === input.dataset.toggleSource);
+        if (!item) return;
+        item.enabled = input.checked;
+        render();
+      });
+
+      stage.addEventListener("submit", (event) => {
+        const form = event.target;
+        if (form.id !== "timeout-form") return;
+        event.preventDefault();
+        const minutes = Number(form.elements.minutes.value);
+        if (!Number.isFinite(minutes) || minutes <= 0) {
+          state.settingsResult = "请输入大于 0 的分钟数。";
+          state.settingsTone = "bad";
+        } else {
+          state.timeout = minutes;
+          state.settingsResult = `已保存：${minutes} 分钟，已在示例中生效。`;
+          state.settingsTone = "ok";
+        }
+        render();
+      });
+
+      document.getElementById("source-form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        const form = event.target;
+        const result = document.getElementById("source-result");
+        const name = form.elements.name.value.trim().toUpperCase();
+        const url = form.elements.url.value.trim();
+        const fingerprint = form.elements.fingerprint.value.trim();
+        if (name === "LOCAL") {
+          result.dataset.tone = "bad";
+          result.textContent = "LOCAL 为本地保留名称。";
+          return;
+        }
+        if (!url.startsWith("https://")) {
+          result.dataset.tone = "bad";
+          result.textContent = "地址需要以 https:// 开头。";
+          return;
+        }
+        if (fingerprint && !/^[0-9a-fA-F]{64}$/.test(fingerprint)) {
+          result.dataset.tone = "bad";
+          result.textContent = "指纹需要是 64 位十六进制字符。";
+          return;
+        }
+        const id = form.elements.id.value;
+        const next = {
+          id: id || `src-${Date.now()}`,
+          name,
+          enabled: form.elements.enabled.checked,
+          state: "connecting",
+          url,
+          token: form.elements.token.value,
+          fingerprint,
+          lastSeen: "刚刚",
+          error: ""
+        };
+        const index = sources.findIndex((item) => item.id === id);
+        if (index >= 0) {
+          next.state = sources[index].state === "authentication_failed" && next.token ? "online" : sources[index].state;
+          if (next.state === "online") next.error = "";
+          sources[index] = next;
+        } else sources.push(next);
+        document.getElementById("source-dialog").close();
+        render();
+      });
+
+      document.getElementById("device-dialog").addEventListener("submit", (event) => {
+        const form = event.target.closest("form");
+        if (!form) return;
+        event.preventDefault();
+        const item = devices.find((device) => device.id === state.deviceId);
+        const result = document.getElementById("device-result");
+        if (!item) return;
+        item.settings[form.dataset.setting] = Number(form.elements.value.value);
+        result.dataset.tone = "ok";
+        result.textContent = "已在预览中保存，设备并未收到设置。";
+      });
+
+      document.getElementById("device-dialog").addEventListener("click", (event) => {
+        const button = event.target.closest("[data-show-info]");
+        if (!button) return;
+        const result = document.getElementById("device-result");
+        const seconds = Number(button.dataset.showInfo);
+        result.dataset.tone = "ok";
+        result.textContent = seconds ? "已请求显示设备信息，设备将在 10 秒后恢复。（示例）" : "已请求关闭设备信息。（示例）";
+      });
+
+      for (const dialog of document.querySelectorAll("dialog")) {
+        dialog.addEventListener("click", (event) => {
+          if (event.target !== dialog) return;
+          const box = dialog.getBoundingClientRect();
+          if (event.clientX < box.left || event.clientX > box.right || event.clientY < box.top || event.clientY > box.bottom) dialog.close();
+        });
+        dialog.querySelector("[data-close]").addEventListener("click", () => dialog.close());
+      }
+
+      render();
+    })();
+  </script>
+</body>
+</html>

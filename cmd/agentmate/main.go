@@ -17,6 +17,7 @@ import (
 	"agentmate/internal/sources"
 	"context"
 	"crypto/tls"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -100,7 +101,7 @@ Usage: agentmate [daemon] [options]
        agentmate version
 Daemon options:
  -config PATH          Node configuration (default ~/.agentmate/config.json)
- -listen ADDRESS       Local panel (default 127.0.0.1:8765)
+ -listen ADDRESS       Web panel (default 127.0.0.1:8765)
  -remote-listen ADDRESS Remote HTTPS (default 0.0.0.0:8766)
  -hook-listen ADDRESS   Windows loopback hooks (default 127.0.0.1:8768)
  -device-ports PORTS    Explicit serial ports; default automatic USB discovery
@@ -136,7 +137,7 @@ func runConfigureService(args []string) {
 func runDaemon(args []string) {
 	fs := flag.NewFlagSet("daemon", flag.ExitOnError)
 	configPath := fs.String("config", "", "node configuration file")
-	listen := fs.String("listen", "", "local Web address")
+	listen := fs.String("listen", "", "Web panel address")
 	remoteListen := fs.String("remote-listen", "", "remote HTTPS address")
 	hookListen := fs.String("hook-listen", "", "Windows local hook address")
 	timeout := fs.Duration("session-timeout", nodeconfig.DefaultSessionTimeout, "override configured session inactivity timeout")
@@ -182,7 +183,7 @@ func runDaemon(args []string) {
 		*configPath = nodeconfig.DefaultPath(home)
 	}
 	cfg, err := nodeconfig.Load(*configPath)
-	if err == nil {
+	applyOverrides := func(cfg *nodeconfig.Config) {
 		if *listen != "" {
 			cfg.Listen = *listen
 		}
@@ -208,22 +209,57 @@ func runDaemon(args []string) {
 				}
 			}
 		})
+	}
+	if err == nil {
+		applyOverrides(&cfg)
 		err = nodeconfig.Validate(cfg)
 	}
 	if err == nil {
-		err = serveUnified(*configPath, cfg, logger)
+		var access *httpapi.PanelAccess
+		access, err = httpapi.LoadPanelAccess(filepath.Join(filepath.Dir(*configPath), "web-access.json"))
+		if err == nil {
+			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer cancel()
+			for {
+				err = serveUnified(ctx, home, *configPath, cfg, logger, access, *listen == "")
+				if !errors.Is(err, errRestart) || ctx.Err() != nil {
+					if errors.Is(err, errRestart) && ctx.Err() != nil {
+						err = nil
+					}
+					break
+				}
+				cfg, err = nodeconfig.Load(*configPath)
+				if err != nil {
+					break
+				}
+				applyOverrides(&cfg)
+				if err = nodeconfig.Validate(cfg); err != nil {
+					break
+				}
+				logger.Info("AgentMate daemon restarting")
+			}
+		}
 	}
 	if err != nil {
 		logger.Error("AgentMate daemon stopped", "error", err)
 		os.Exit(1)
 	}
 }
-func serveUnified(configPath string, cfg nodeconfig.Config, logger *slog.Logger) error {
+
+var errRestart = errors.New("service restart requested")
+
+func serveUnified(parent context.Context, home, configPath string, cfg nodeconfig.Config, logger *slog.Logger, panelAccess *httpapi.PanelAccess, listenEditable bool) error {
+	// Never expose the first-password setup or session data on an unprotected listener.
+	if !panelAccess.HasPassword() && nodeconfig.ExternalAccess(cfg.Listen) {
+		_, port, _ := net.SplitHostPort(cfg.Listen)
+		cfg.Listen = net.JoinHostPort("127.0.0.1", port)
+		logger.Info("external web access deferred until password setup", "listen", cfg.Listen)
+	}
 	timeout, err := cfg.InactivityTimeout()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	stop := make(chan struct{})
 	defer close(stop)
@@ -239,12 +275,15 @@ func serveUnified(configPath string, cfg nodeconfig.Config, logger *slog.Logger)
 	}
 	// Command-line overrides apply to this invocation, without rewriting durable configuration.
 	var devices *device.Manager
+	var devicesDone chan struct{}
 	if cfg.DevicesEnabled {
 		devices, err = device.New(manager, manager.Usage(), logger, cfg.DevicePorts)
 		if err != nil {
 			return err
 		}
-		go devices.Run(ctx)
+		devicesDone = make(chan struct{})
+		go func() { defer close(devicesDone); devices.Run(ctx) }()
+		defer func() { cancel(); <-devicesDone }()
 	}
 	access, cert, err := remote.LoadAccess(filepath.Join(filepath.Dir(configPath), "server.json"))
 	if err != nil {
@@ -269,21 +308,24 @@ func serveUnified(configPath string, cfg nodeconfig.Config, logger *slog.Logger)
 		case <-time.After(3 * time.Second):
 		}
 	}()
-	home, homeErr := os.UserHomeDir()
-	if homeErr != nil {
-		return fmt.Errorf("resolve update home: %w", homeErr)
-	}
 	updates, updateErr := update.New(home, version.Version, cfg.Listen, logger)
 	if updateErr != nil {
 		logger.Warn("service updates unavailable", "error", updateErr)
 	}
+	restart := make(chan struct{}, 1)
+	requestRestart := func() {
+		select {
+		case restart <- struct{}{}:
+		default:
+		}
+	}
 	var handler http.Handler
 	if updates != nil {
-		handler = httpapi.NewUnified(local, manager, logger, devices, relay, updates)
+		handler = httpapi.NewPanel(local, manager, logger, devices, relay, panelAccess, requestRestart, cfg.Listen, listenEditable, updates)
 	} else {
-		handler = httpapi.NewUnified(local, manager, logger, devices, relay)
+		handler = httpapi.NewPanel(local, manager, logger, devices, relay, panelAccess, requestRestart, cfg.Listen, listenEditable)
 	}
-	web := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+	web := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 << 10}
 	defer web.Close()
 	webListener, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
@@ -322,6 +364,14 @@ func serveUnified(configPath string, cfg nodeconfig.Config, logger *slog.Logger)
 	select {
 	case err := <-errors:
 		return err
+	case <-restart:
+		cancel()
+		shutdown, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancelShutdown()
+		_ = remoteHTTP.Shutdown(shutdown)
+		_ = hookServer.Shutdown(shutdown)
+		_ = web.Shutdown(shutdown)
+		return errRestart
 	case <-ctx.Done():
 		shutdown, cancelShutdown := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancelShutdown()

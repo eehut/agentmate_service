@@ -161,6 +161,16 @@ func LoopbackAddress(addr string) error {
 	}
 	return nil
 }
+
+// ExternalAccess describes whether the Web listener accepts non-loopback clients.
+func ExternalAccess(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return host != "localhost" && (ip == nil || !ip.IsLoopback())
+}
 func Redacted(c Config) Config {
 	c.Sources = append([]Source{}, c.Sources...)
 	c.DevicePorts = append([]string{}, c.DevicePorts...)

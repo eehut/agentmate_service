@@ -6,7 +6,7 @@ Web 面板的“服务更新”区域提供手动检查和升级。更新来自�
 
 ## HTTP 接口
 
-接口位于本地面板的 HTTP 监听地址。GET 要求连接和 Host 均为本机回环地址；POST 另外要求 `Origin` 与请求 Host 同源。Unix socket hooks 和远程订阅接口不提供更新操作。所有响应禁止缓存。
+接口位于面板的 HTTP 监听地址，要求先通过面板密码登录并携带登录 cookie。GET 要求连接和 Host 均为本机回环地址；POST 另外要求 `Origin` 与请求 Host 同源。Unix socket hooks 和远程订阅接口不提供更新操作。所有响应禁止缓存。
 
 | 请求 | 请求体 | 成功返回 |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ POST 请求必须使用 `Content-Type: application/json`，拒绝未知字段、
 例如检查更新：
 
 ```sh
-curl -X POST http://127.0.0.1:8765/v1/update/check \
+curl -b /path/to/private-cookie-file -X POST http://127.0.0.1:8765/v1/update/check \
   -H 'Origin: http://127.0.0.1:8765' \
   -H 'Content-Type: application/json' -d '{}'
 ```

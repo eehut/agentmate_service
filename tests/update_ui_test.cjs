@@ -15,7 +15,7 @@ let current = {current_version:'1.0.0',platform:'darwin/arm64',available:false,c
 let status = 200;
 let requests = [];
 let allowed = true;
-const context = vm.createContext({byId, dateText:x=>x, confirm:()=>allowed, setInterval(){}, fetch:async(url, options={}) => {
+const context = vm.createContext({byId, renderChrome(){}, renderSettingsAvailability(){}, dateText:x=>x, confirm:()=>allowed, setInterval(){}, fetch:async(url, options={}) => {
   requests.push({url,options});
   if (status === 'offline') throw new Error('offline');
   const ok = status >= 200 && status < 300;

@@ -22,7 +22,7 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.settingsView())
 		return
 	}
-	if !requireLocal(w, r) {
+	if !s.requireWrite(w, r) {
 		return
 	}
 	var input struct {

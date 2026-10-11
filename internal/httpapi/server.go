@@ -1,4 +1,4 @@
-// Package httpapi 把内存中的会话管理器暴露成只监听本机的 HTTP 接口。
+// Package httpapi exposes the in-memory manager and embedded Web panel.
 package httpapi
 
 import (
@@ -42,15 +42,22 @@ type deviceController interface {
 // Server 保存处理请求所需的依赖。字段名小写，所以包外不能直接读写，
 // 只能通过 New 和下面的方法使用。
 type Server struct {
-	manager      *service.Manager
-	logger       *slog.Logger
-	usage        interface{ Snapshot() codexusage.Snapshot }
-	statusSource interface{ Snapshot() model.Status }
-	relay        *remote.Server
-	sources      *sources.Manager
-	devices      deviceController
-	updates      updateController
-	sourceWrites sync.Mutex
+	manager         *service.Manager
+	logger          *slog.Logger
+	usage           interface{ Snapshot() codexusage.Snapshot }
+	statusSource    interface{ Snapshot() model.Status }
+	relay           *remote.Server
+	sources         *sources.Manager
+	devices         deviceController
+	updates         updateController
+	sourceWrites    sync.Mutex
+	access          *PanelAccess
+	restart         func()
+	listen          string
+	listenEditable  bool
+	instanceID      string
+	lifecycleWrites sync.Mutex
+	restartPending  bool
 }
 
 // New 注册路由并返回 http.Handler。
@@ -83,8 +90,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/update/check", s.updateAction)
 	mux.HandleFunc("POST /v1/update/upgrade", s.updateAction)
 	if s.manager != nil {
-		mux.HandleFunc("/v1/events", s.events)
-		mux.HandleFunc("/v1/context-usage", s.contextUsage)
+		mux.HandleFunc("/v1/events", s.panelHook(s.events))
+		mux.HandleFunc("/v1/context-usage", s.panelHook(s.contextUsage))
 	}
 	mux.HandleFunc("GET /v1/runtime", s.runtime)
 	if s.sources != nil {
@@ -107,6 +114,14 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/v1/sessions", s.sessions)
 	mux.HandleFunc("/v1/devices", s.deviceList)
 	mux.HandleFunc("/v1/devices/", s.deviceAction)
+	if s.access != nil {
+		mux.HandleFunc("GET /v1/auth", s.authStatus)
+		mux.HandleFunc("POST /v1/auth/{action}", s.authAction)
+		mux.HandleFunc("GET /v1/web-access", s.webAccess)
+		mux.HandleFunc("PATCH /v1/web-access", s.webAccess)
+		mux.HandleFunc("POST /v1/restart", s.restartService)
+		return logging(s.protectPanel(mux), s.logger)
+	}
 	return logging(mux, s.logger)
 }
 
@@ -157,8 +172,7 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !localDeviceWrite(r) {
-		http.Error(w, "local same-origin request required", 403)
+	if !s.requireWrite(w, r) {
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/devices/"), "/")
@@ -426,6 +440,21 @@ func NewUnified(local *service.Manager, manager *sources.Manager, logger *slog.L
 	}
 	if devices != nil {
 		s.devices = devices
+	}
+	return s.routes()
+}
+
+// NewPanel secures browser APIs; hooks use the separate private handler.
+func NewPanel(local *service.Manager, manager *sources.Manager, logger *slog.Logger, devices *device.Manager, relay *remote.Server, access *PanelAccess, restart func(), listen string, listenEditable bool, updates ...updateController) http.Handler {
+	if access == nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "panel authentication unavailable", 503) })
+	}
+	s := &Server{manager: local, statusSource: manager, sources: manager, logger: logger, usage: manager.Usage(), relay: relay, access: access, restart: restart, listen: listen, listenEditable: listenEditable, instanceID: remote.RandomID()}
+	if devices != nil {
+		s.devices = devices
+	}
+	if len(updates) > 0 {
+		s.updates = updates[0]
 	}
 	return s.routes()
 }

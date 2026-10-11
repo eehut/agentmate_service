@@ -32,6 +32,12 @@ func (s *Server) updateAction(w http.ResponseWriter, r *http.Request) {
 	if !requireLocal(w, r) {
 		return
 	}
+	s.lifecycleWrites.Lock()
+	defer s.lifecycleWrites.Unlock()
+	if s.restartPending {
+		http.Error(w, "service restart in progress", 409)
+		return
+	}
 	if s.updates == nil {
 		http.Error(w, "service updates unavailable", 503)
 		return
