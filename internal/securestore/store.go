@@ -53,6 +53,25 @@ func WriteExecutable(path string, data []byte) error {
 	return writeBytes(path, data, 0755)
 }
 
+// ProtectExecutable restricts a private executable without removing execution
+// permission. Windows uses the current-user/SYSTEM ACL instead of Unix modes.
+func ProtectExecutable(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("executable must be a regular file")
+	}
+	if err := Protect(path, false); err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		return os.Chmod(path, 0700)
+	}
+	return nil
+}
+
 func writeBytes(path string, data []byte, mode os.FileMode) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {

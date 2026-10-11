@@ -80,3 +80,43 @@ func TestAtomicExecutableReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateExecutableProtection(t *testing.T) {
+	dir := t.TempDir()
+	executable := filepath.Join(dir, "candidate")
+	if err := os.WriteFile(executable, []byte("private executable"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := ProtectExecutable(executable); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(executable)
+		if err != nil || info.Mode().Perm() != 0700 {
+			t.Fatalf("private executable permissions: %v, %v", info, err)
+		}
+		link := filepath.Join(dir, "link")
+		if err := os.Symlink(executable, link); err != nil {
+			t.Fatal(err)
+		}
+		if err := ProtectExecutable(link); err == nil {
+			t.Fatal("symlink executable accepted")
+		}
+	}
+	if err := ProtectExecutable(dir); err == nil {
+		t.Fatal("executable directory accepted")
+	}
+	config := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(config, []byte("{}"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := Protect(config, false); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(config)
+		if err != nil || info.Mode().Perm() != 0600 {
+			t.Fatal("ordinary private file protection changed", info, err)
+		}
+	}
+}

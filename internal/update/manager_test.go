@@ -1,7 +1,10 @@
 package update
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -145,6 +148,98 @@ func TestPreparationFailureDoesNotStopDaemon(t *testing.T) {
 		t.Fatal("failed preparation changed service")
 	}
 }
+
+// Exercise extraction, permission protection and actual candidate execution
+// together; archive-only tests do not catch a later loss of execute permission.
+func TestPreparationRetainsExecutablePermissions(t *testing.T) {
+	m, releases, service := testManager(t)
+	name, err := archiveName("2.0.0", runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binary := fixtureBinary(t, "2.0.0")
+	root := strings.TrimSuffix(strings.TrimSuffix(name, ".tar.gz"), ".zip")
+	var data []byte
+	if runtime.GOOS == "windows" {
+		var buffer bytes.Buffer
+		archive := zip.NewWriter(&buffer)
+		file, err := archive.Create(root + "/agentmate.exe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.Write(binary); err != nil {
+			t.Fatal(err)
+		}
+		if err := archive.Close(); err != nil {
+			t.Fatal(err)
+		}
+		data = buffer.Bytes()
+	} else {
+		data = tarBytes(t, []archiveEntry{{name: root + "/agentmate", body: string(binary)}})
+	}
+	releases.data = data
+	releases.r = Release{Version: "2.0.0", Archive: name, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Commit: strings.Repeat("b", 40)}
+	id, err := operationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(m.root, id)
+	if err := privateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	op := Operation{ID: id, TargetVersion: "2.0.0", PreviousVersion: "1.0.0", Phase: "downloading", Release: releases.r}
+	if err := m.prepareFiles(context.Background(), &op); err != nil {
+		t.Fatalf("prepare executable candidate: %v", err)
+	}
+	if op.Phase != "verifying" || !hashPattern.MatchString(op.BinaryHash) {
+		t.Fatal("candidate not verified", op.Phase, op.BinaryHash)
+	}
+	for _, executable := range []string{"candidate", "updater"} {
+		path := filepath.Join(dir, executable+exeSuffix(runtime.GOOS))
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0700 {
+			t.Fatalf("%s mode = %o; want private executable 0700", executable, info.Mode().Perm())
+		}
+	}
+	if service.stops != 0 || service.starts != 0 || service.launches != 0 {
+		t.Fatal("preparation changed the running service")
+	}
+}
+func TestLivePreparePublishedCandidate(t *testing.T) {
+	if os.Getenv("AGENTMATE_UPDATE_LIVE") != "1" {
+		t.Skip("set AGENTMATE_UPDATE_LIVE=1 for read-only published candidate preparation")
+	}
+	m, _, runningService := testManager(t)
+	m.releases = NewRepositoryClient()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	release, err := m.releases.Latest(ctx, runtime.GOOS, runtime.GOARCH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := operationID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := privateDir(filepath.Join(m.root, id)); err != nil {
+		t.Fatal(err)
+	}
+	op := Operation{ID: id, TargetVersion: release.Version, PreviousVersion: m.version, Phase: "downloading", Release: release}
+	if err := m.prepareFiles(ctx, &op); err != nil {
+		t.Fatal(err)
+	}
+	if !hashPattern.MatchString(op.BinaryHash) {
+		t.Fatal("candidate hash missing")
+	}
+	if runningService.stops != 0 || runningService.launches != 0 {
+		t.Fatal("read-only preparation changed the service")
+	}
+	t.Logf("downloaded, extracted and executed published %s candidate", release.Version)
+}
+
 func TestInterruptedDownloadRecovery(t *testing.T) {
 	m, _, _ := testManager(t)
 	id, _ := operationID()

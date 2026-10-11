@@ -494,7 +494,7 @@ func (m *Manager) prepareFiles(ctx context.Context, op *Operation) error {
 	if err = extract(archive, candidate, op.Release, m.osName); err != nil {
 		return err
 	}
-	if err = securestore.Protect(candidate, false); err != nil {
+	if err = securestore.ProtectExecutable(candidate); err != nil {
 		return err
 	}
 	if err = verifyVersion(ctx, candidate, op.TargetVersion); err != nil {
