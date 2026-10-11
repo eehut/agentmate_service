@@ -61,6 +61,33 @@ func TestContextCapabilities(t *testing.T) {
 	}
 }
 
+func TestCodexResumeBoundaries(t *testing.T) {
+	a, _ := Get("codex")
+	resumer, ok := a.(SessionResumeAdapter)
+	if !ok {
+		t.Fatal("Codex resume capability is not registered")
+	}
+	for _, tc := range []struct {
+		event, hook, turn string
+		want              bool
+	}{
+		{model.EventWorking, "UserPromptSubmit", "new", true},
+		{model.EventWorking, "turn/started", "new", true},
+		{model.EventWorking, "PostToolUse", "new", false},
+		{model.EventWorking, "PreToolUse", "new", false},
+		{model.EventWorking, "UserPromptSubmit", "", false},
+		{model.EventCompleted, "UserPromptSubmit", "new", false},
+	} {
+		if got := resumer.IsResumeEvent(model.AgentEvent{Event: tc.event, SourceHook: tc.hook, TurnID: tc.turn}); got != tc.want {
+			t.Errorf("resume boundary %+v: %v", tc, got)
+		}
+	}
+	claude, _ := Get("claude")
+	if _, ok := claude.(SessionResumeAdapter); ok {
+		t.Fatal("Codex resume behavior leaked to Claude")
+	}
+}
+
 func TestCodexRuntimeWaitingStatus(t *testing.T) {
 	a, _ := Get("codex")
 	mapper, ok := a.(RuntimeStatusAdapter)

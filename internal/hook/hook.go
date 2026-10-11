@@ -33,6 +33,10 @@ type Payload = adapter.Payload
 // 这样测试可以传入 strings.NewReader 和 io.Discard。
 // 未知事件以及 daemon 连不上时返回 nil：hook 失败不应让 agent 本身失败。
 func Run(provider, endpoint string, input io.Reader, output io.Writer, errOut io.Writer) error {
+	return run(provider, endpoint, input, output, errOut, process.Discover)
+}
+
+func run(provider, endpoint string, input io.Reader, output io.Writer, errOut io.Writer, discover func(string, string) (process.Identity, bool)) error {
 	a, found := adapter.Get(provider)
 	if !found {
 		return fmt.Errorf("unknown provider %q", provider)
@@ -62,8 +66,9 @@ func Run(provider, endpoint string, input io.Reader, output io.Writer, errOut io
 		return nil
 	}
 	event.Payload = raw
-	if event.Event == model.EventStarted {
-		if identity, found := process.Discover(a.Name(), event.CWD); found {
+	resumer, canResume := a.(adapter.SessionResumeAdapter)
+	if event.Event == model.EventStarted || (canResume && resumer.IsResumeEvent(event)) {
+		if identity, found := discover(a.Name(), event.CWD); found {
 			event.ProcessPID, event.ProcessStart = identity.PID, identity.Start
 		}
 	}

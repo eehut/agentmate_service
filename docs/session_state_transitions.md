@@ -82,6 +82,8 @@ stateDiagram-v2
 1. 带 `turn_id` 的任务结果若属于旧 turn，会被忽略。已结束 turn 的后续工作事件也会被忽略，避免迟到的工具事件重新打开任务。
 2. 同一最新 turn 的 `completed` 可以被后来的 `cancelled` 或 `failed` 纠正；纠正后更新 `last_task`，并从纠正事件的接收时刻重新计算 60 秒。其他已关闭 turn 的结果不会反复改写状态。
 3. Claude Code hook 不带 `turn_id` 时，服务以 `UserPromptSubmit`（或该会话首个事件）为边界合成 turn，使迟到的子代理工具事件同样受守卫约束。
-4. `ended` 后仅接受新的 `started`；其他事件保持 `ended`。没有 `turn_id` 的事件无法使用上述 turn 守卫，因此客户端应尽量提供可用的 turn 标识。
+4. `ended` 后接受新的 `started`。Codex 复用共享 app-server 中已加载的 thread 时，可能没有新的 `SessionStart`；此时新的 `UserPromptSubmit` 或运行时 turn 启动可以恢复会话，但必须确认 turn 不同于旧 turn、未关闭、开始于结束记录之后，旧 CLI 已退出且新的 CLI 进程身份有效并存活。无法验证或目录匹配有歧义时保持 `ended`。旧 CLI 的最后一个 turn 在结束时关闭，恢复后迟到的旧工具事件仍被忽略。没有 `turn_id` 的事件不能通过这条恢复路径。
+
+Codex runtime monitor 会订阅已知且仍加载的 thread，包括 `ended` 记录。对状态为 `active` 的结束记录，仅查询最新一个 turn 的 ID、状态和开始时间（`itemsView=notLoaded`，不读取对话或工具内容），再交由上述守卫确认恢复。旧版 app-server 不支持此查询时，仍可由下一次 prompt hook 或 `turn/started` 通知恢复。普通 runtime 状态及旧的任务结果不会重新激活会话。
 
 以上是服务内存状态机。设备投影会按槽位优先级选取 session；旧版 v1.0 固件收到的 `task_*` 状态会兼容映射为 `ready`，`thinking` 会映射为 `working`。v1.1 及更新固件收到原始状态值。

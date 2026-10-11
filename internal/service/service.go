@@ -123,7 +123,11 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	key := event.Provider + ":" + event.SessionID
 
 	m.mu.Lock()
-	defer m.mu.Unlock()          // 无论下面从哪一行 return，锁都会被释放。
+	defer m.mu.Unlock() // 无论下面从哪一行 return，锁都会被释放。
+	return m.applyLocked(event, key, now, receivedAt)
+}
+
+func (m *Manager) applyLocked(event model.AgentEvent, key string, now, receivedAt time.Time) (model.Session, error) {
 	s, exists := m.sessions[key] // map 读取返回 (值, 是否存在)。不存在时 s 是 Session 的零值。
 	if !exists {
 		if m.nextSession == ^uint32(0) {
@@ -133,8 +137,15 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 		s = model.Session{SourceID: m.nodeID, HostLabel: "LOCAL", SessionShortName: fmt.Sprintf("S%d", m.nextSession), Provider: event.Provider, SessionID: event.SessionID, FirstSeenAt: now, State: model.StateInitializing}
 	}
 	if s.State == model.StateEnded && event.Event != model.EventStarted {
-		m.logger.Debug("session event ignored", append(sessionAttrs(s), "event", event.Event, "reason", "session_ended")...)
-		return s, nil
+		identity, resumed := m.resumeProcess(s, event, now)
+		if !resumed {
+			m.logger.Debug("session event ignored", append(sessionAttrs(s), "event", event.Event, "reason", "session_ended")...)
+			return s, nil
+		}
+		event.ProcessPID, event.ProcessStart = identity.PID, identity.Start
+		// Timing and diagnostics belong to the replacement CLI's new work.
+		s.TaskRunningAt = time.Time{}
+		s.LastMessage = ""
 	}
 	// Claude Code 的 hook 不带 turn_id，且主 agent 与 Task 子代理触发的工具事件共用
 	// 同一个 session_id；加上所有 hook 都是 async 下发，到达顺序会乱。没有 turn 时，
@@ -211,6 +222,9 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 	}
 	if event.Event == model.EventStarted || event.Event == model.EventEnded {
 		s.ContextUsage = nil
+	}
+	if event.Event == model.EventEnded {
+		m.closeEndedTurn(key, s.LastTurnID)
 	}
 	if event.Message != "" {
 		s.LastMessage = event.Message
@@ -356,6 +370,7 @@ func (m *Manager) Expire(now time.Time) int {
 				s.ContextUsage = nil
 				s.TaskStateAt = time.Time{}
 				delete(m.runtimeWaits, key)
+				m.closeEndedTurn(key, s.LastTurnID)
 				m.sessions[key] = s
 				changed++
 				m.notify(Change{Provider: s.Provider, SessionID: s.SessionID})

@@ -3,9 +3,12 @@ package hook
 import (
 	"agentmate/internal/adapter"
 	"agentmate/internal/ipc"
+	"agentmate/internal/model"
+	"agentmate/internal/process"
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -31,6 +34,52 @@ func TestCodexLifecycleMapping(t *testing.T) {
 func TestRunIgnoresUnknownHook(t *testing.T) {
 	if err := Run("claude", "http://127.0.0.1:1", strings.NewReader(`{"session_id":"s1","hook_event_name":"MessageDisplay"}`), io.Discard, io.Discard); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPromptHookCarriesResumeProcessIdentitySilently(t *testing.T) {
+	for _, tc := range []struct {
+		provider, hook string
+		wantDiscovery  bool
+	}{
+		{"codex", "UserPromptSubmit", true},
+		{"codex", "SessionStart", true},
+		{"codex", "PostToolUse", false},
+		{"claude", "UserPromptSubmit", false},
+	} {
+		t.Run(tc.provider+"/"+tc.hook, func(t *testing.T) {
+			received := make(chan model.AgentEvent, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var event model.AgentEvent
+				if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+					t.Error(err)
+				}
+				received <- event
+				w.WriteHeader(http.StatusAccepted)
+			}))
+			defer server.Close()
+			called := false
+			discover := func(provider, cwd string) (process.Identity, bool) {
+				called = true
+				if provider != tc.provider || cwd != "/project" {
+					t.Fatalf("unexpected discovery %s %s", provider, cwd)
+				}
+				return process.Identity{PID: 456, Start: "replacement"}, true
+			}
+			payload, _ := json.Marshal(map[string]string{"session_id": "s", "cwd": "/project", "hook_event_name": tc.hook, "turn_id": "new-turn"})
+			var stdout, stderr strings.Builder
+			err := run(tc.provider, server.URL, strings.NewReader(string(payload)), &stdout, &stderr, discover)
+			if err != nil || called != tc.wantDiscovery || stdout.Len() != 0 || stderr.Len() != 0 {
+				t.Fatalf("hook failed or produced output: %v, discovery=%v stdout=%q stderr=%q", err, called, stdout.String(), stderr.String())
+			}
+			event := <-received
+			if tc.wantDiscovery && (event.ProcessPID != 456 || event.ProcessStart != "replacement") {
+				t.Fatalf("missing resume identity: %+v", event)
+			}
+			if !tc.wantDiscovery && (event.ProcessPID != 0 || event.ProcessStart != "") {
+				t.Fatalf("unexpected process identity: %+v", event)
+			}
+		})
 	}
 }
 

@@ -49,6 +49,13 @@ type RuntimeStatusAdapter interface {
 	MapRuntimeStatus(statusType string, activeFlags []string) (string, bool)
 }
 
+// SessionResumeAdapter identifies explicit turn boundaries that can recover a
+// resumed session when the provider reuses a thread without a SessionStart hook.
+// The manager still verifies the turn and replacement CLI process.
+type SessionResumeAdapter interface {
+	IsResumeEvent(model.AgentEvent) bool
+}
+
 var adapters = []Adapter{CodexAdapter{}, ClaudeAdapter{}}
 
 func All() []Adapter { return append([]Adapter(nil), adapters...) }
@@ -63,6 +70,11 @@ func Get(name string) (Adapter, bool) {
 }
 
 type CodexAdapter struct{}
+
+func (CodexAdapter) IsResumeEvent(event model.AgentEvent) bool {
+	return event.Event == model.EventWorking && event.TurnID != "" &&
+		(event.SourceHook == "UserPromptSubmit" || event.SourceHook == "turn/started")
+}
 
 func (CodexAdapter) MapRuntimeStatus(statusType string, activeFlags []string) (string, bool) {
 	switch statusType {

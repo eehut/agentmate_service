@@ -52,7 +52,7 @@ func watchSessionContext(stop <-chan struct{}, manager *service.Manager) error {
 	observer := &contextObserver{conn: conn, manager: manager, subscribed: map[string]bool{}}
 	if _, err := observer.call("initialize", map[string]any{
 		"clientInfo": map[string]string{"name": "agentmate-context", "title": "AgentMate context monitor", "version": "1"},
-		"capabilities": map[string]any{"optOutNotificationMethods": []string{
+		"capabilities": map[string]any{"experimentalApi": true, "optOutNotificationMethods": []string{
 			"item/agentMessage/delta", "item/reasoning/textDelta", "item/reasoning/summaryTextDelta",
 			"item/commandExecution/outputDelta", "turn/diff/updated",
 		}},
@@ -88,11 +88,19 @@ func watchSessionContext(stop <-chan struct{}, manager *service.Manager) error {
 
 type contextObserver struct {
 	conn       *appServerConn
-	manager    *service.Manager
+	manager    contextSessionManager
 	nextID     int
 	subscribed map[string]bool
 	turns      map[string]string
 	completed  map[string]string
+}
+
+type contextSessionManager interface {
+	Snapshot() model.Status
+	ResumeRuntimeTurn(provider, sessionID, turnID string, startedAt time.Time) bool
+	UpdateRuntimeState(provider, sessionID, turnID, state string) bool
+	UpdateContext(provider, sessionID string, usage *model.ContextUsage) bool
+	ClearRuntimeState(provider, sessionID string)
 }
 
 func (o *contextObserver) call(method string, params any) (json.RawMessage, error) {
@@ -144,17 +152,18 @@ func (o *contextObserver) refreshSubscriptions() error {
 	if err := json.Unmarshal(result, &loaded); err != nil {
 		return err
 	}
-	active := map[string]string{}
+	known := map[string]model.Session{}
 	for _, session := range o.manager.Snapshot().Sessions {
-		if session.Provider == "codex" && session.State != model.StateEnded {
-			active[session.SessionID] = session.LastTurnID
+		if session.Provider == "codex" {
+			known[session.SessionID] = session
 		}
 	}
 	for _, id := range loaded.Data {
-		turnID, known := active[id]
-		if !known {
+		session, exists := known[id]
+		if !exists {
 			continue
 		}
+		turnID := session.LastTurnID
 		if !o.subscribed[id] {
 			if result, err := o.call("thread/resume", map[string]any{"threadId": id, "excludeTurns": true}); err == nil {
 				o.subscribed[id] = true
@@ -164,10 +173,56 @@ func (o *contextObserver) refreshSubscriptions() error {
 		// Reconcile current flags after attaching and on later refreshes. This
 		// also recovers missed notifications without refreshing inactivity timers.
 		if result, err := o.call("thread/read", map[string]any{"threadId": id, "includeTurns": false}); err == nil {
+			if session.State == model.StateEnded {
+				// A retained thread alone does not prove that its CLI resumed.
+				// Read only the newest active turn's metadata, without items.
+				if resumedTurn := o.recoverActiveTurn(id, result); resumedTurn != "" {
+					turnID = resumedTurn
+				}
+			}
 			o.observeThread(result, turnID)
 		}
 	}
 	return nil
+}
+
+func (o *contextObserver) recoverActiveTurn(id string, data []byte) string {
+	var snapshot struct {
+		Thread struct {
+			ID     string `json:"id"`
+			Status struct {
+				Type string `json:"type"`
+			} `json:"status"`
+		} `json:"thread"`
+	}
+	if json.Unmarshal(data, &snapshot) != nil || snapshot.Thread.ID != id || snapshot.Thread.Status.Type != "active" {
+		return ""
+	}
+	result, err := o.call("thread/turns/list", map[string]any{
+		"threadId": id, "limit": 1, "sortDirection": "desc", "itemsView": "notLoaded",
+	})
+	if err != nil {
+		return "" // Older app-servers still recover on a new prompt/turn notification.
+	}
+	var turns struct {
+		Data []struct {
+			ID        string `json:"id"`
+			Status    string `json:"status"`
+			StartedAt *int64 `json:"startedAt"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(result, &turns) != nil || len(turns.Data) != 1 {
+		return ""
+	}
+	turn := turns.Data[0]
+	if turn.Status != "inProgress" || turn.StartedAt == nil {
+		return ""
+	}
+	if o.manager.ResumeRuntimeTurn("codex", id, turn.ID, time.Unix(*turn.StartedAt, 0)) {
+		delete(o.completed, id)
+		return turn.ID
+	}
+	return ""
 }
 
 func (o *contextObserver) handle(data []byte) {
@@ -180,7 +235,8 @@ func (o *contextObserver) handle(data []byte) {
 				ActiveFlags []string `json:"activeFlags"`
 			} `json:"status"`
 			Turn struct {
-				ID string `json:"id"`
+				ID        string `json:"id"`
+				StartedAt *int64 `json:"startedAt"`
 			} `json:"turn"`
 			Item struct {
 				Type string `json:"type"`
@@ -199,6 +255,11 @@ func (o *contextObserver) handle(data []byte) {
 	id := event.Params.ThreadID
 	switch event.Method {
 	case "turn/started":
+		startedAt := time.Now()
+		if event.Params.Turn.StartedAt != nil {
+			startedAt = time.Unix(*event.Params.Turn.StartedAt, 0)
+		}
+		o.manager.ResumeRuntimeTurn("codex", id, event.Params.Turn.ID, startedAt)
 		if o.turns == nil {
 			o.turns = make(map[string]string)
 		}
