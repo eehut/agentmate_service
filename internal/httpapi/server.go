@@ -114,7 +114,7 @@ func (s *Server) deviceList(w http.ResponseWriter, r *http.Request) {
 	items := []DeviceView{}
 	if s.devices != nil {
 		for _, d := range s.devices.List() {
-			items = append(items, DeviceView{Status: d, ConnectionType: "local", CanConfigure: d.State == "online", CanEject: d.Port != "" && d.State != "released", CanReconnect: d.State == "released", ActionPath: "/v1/devices/" + d.DeviceID, Key: d.DeviceID})
+			items = append(items, DeviceView{Status: d, ConnectionType: "local", CanConfigure: d.State == "online", CanEject: d.Port != "" && d.State != "released" && d.State != "offline", CanReconnect: d.State == "released", ActionPath: "/v1/devices/" + d.DeviceID, Key: d.DeviceID})
 		}
 	}
 	writeJSON(w, 200, items)
@@ -187,6 +187,8 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, device.ErrNotFound):
 			http.Error(w, err.Error(), http.StatusNotFound)
+		case errors.Is(err, device.ErrOffline):
+			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, device.ErrConflict):
 			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):

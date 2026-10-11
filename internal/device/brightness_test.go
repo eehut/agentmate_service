@@ -9,7 +9,7 @@ import (
 
 func TestBrightnessPercentageSettings(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	m := &Manager{logger: logger, byID: map[string]*connection{}, history: map[string]Status{}}
+	m := &Manager{logger: logger, byID: map[string]*connection{}, history: map[string]deviceRecord{}}
 	p := &fakePort{}
 	c := &connection{mgr: m, client: &atClient{port: p}, status: Status{DeviceID: "id", State: "online"}, jobs: make(chan job, 1)}
 	m.byID["id"] = c

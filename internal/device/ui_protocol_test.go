@@ -194,7 +194,7 @@ func TestHostTimezoneReload(t *testing.T) {
 
 func TestShowInfoQueueAndDispatch(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	m := &Manager{byID: map[string]*connection{}, history: map[string]Status{}, logger: logger}
+	m := &Manager{byID: map[string]*connection{}, history: map[string]deviceRecord{}, logger: logger}
 	if err := m.ShowInfo("id", 10); err != ErrOffline {
 		t.Fatalf("offline: %v", err)
 	}

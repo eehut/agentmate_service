@@ -30,6 +30,45 @@ type Status struct {
 	Error           string         `json:"error,omitempty"`
 	Settings        map[string]int `json:"settings,omitempty"`
 }
+
+// deviceRecord stores device identity and observations, never a serial path.
+// A port belongs to a live connection or a temporary port pause.
+type deviceRecord struct {
+	DeviceID        string
+	Model           string
+	Firmware        string
+	State           string
+	MaxSessions     int
+	MaxUsageEntries int
+	LastHeartbeatAt *time.Time
+	Error           string
+	Settings        map[string]int
+}
+
+func (r deviceRecord) status() Status {
+	return Status{DeviceID: r.DeviceID, Model: r.Model, Firmware: r.Firmware,
+		State: r.State, MaxSessions: r.MaxSessions, MaxUsageEntries: r.MaxUsageEntries,
+		LastHeartbeatAt: r.LastHeartbeatAt, Error: r.Error, Settings: cloneSettings(r.Settings)}
+}
+
+// remember is called with the manager lock held. Late workers cannot replace
+// observations from a newer connection, even when the port has changed identity.
+func (c *connection) remember() {
+	m, s := c.mgr, c.status
+	if s.DeviceID == "" {
+		return
+	}
+	if other := m.byID[s.DeviceID]; other != nil && other != c {
+		return
+	}
+	if other := m.byPort[c.port]; other != nil && other != c {
+		return
+	}
+	m.history[s.DeviceID] = deviceRecord{DeviceID: s.DeviceID, Model: s.Model, Firmware: s.Firmware,
+		State: s.State, MaxSessions: s.MaxSessions, MaxUsageEntries: s.MaxUsageEntries,
+		LastHeartbeatAt: s.LastHeartbeatAt, Error: s.Error, Settings: cloneSettings(s.Settings)}
+}
+
 type job struct {
 	kind, setting string
 	done          chan error
@@ -81,7 +120,7 @@ type Manager struct {
 	ports         []string
 	byPort        map[string]*connection
 	byID          map[string]*connection
-	history       map[string]Status
+	history       map[string]deviceRecord
 	sessionKeys   map[string]string
 	nextKey       uint64
 	changes       <-chan service.Change
@@ -103,7 +142,7 @@ func New(sessions SessionSource, usage usageSource, logger *slog.Logger, ports [
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]Status{}, sessionKeys: map[string]string{}, nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}
+	m := &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]deviceRecord{}, sessionKeys: map[string]string{}, nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}
 	m.paused = make(map[string]*portPause)
 	m.wake = make(chan struct{}, 1)
 	m.discover, m.present, m.open = discoverPorts, presentPorts, openPort
@@ -126,11 +165,10 @@ func (m *Manager) List() []Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	items := make([]Status, 0, len(m.history)+len(m.byID))
-	for id, s := range m.history {
+	for id, record := range m.history {
+		s := record.status()
 		if c := m.byID[id]; c != nil {
 			s = c.status
-		} else if c := m.byPort[s.Port]; c != nil && c.status.DeviceID == "" {
-			s.State, s.Error = "probing", ""
 		}
 		s.Settings = cloneSettings(s.Settings)
 		s = m.pausedStatus(s)
@@ -257,7 +295,7 @@ func (m *Manager) Run(ctx context.Context) {
 	}
 }
 func (m *Manager) scan(ctx context.Context) {
-	m.refreshPausedPorts()
+	present, presenceKnown := m.refreshPortPresence()
 	ports, err := m.discover(m.ports)
 	if err != nil {
 		m.logger.Warn("serial enumeration failed", "error", err)
@@ -267,6 +305,9 @@ func (m *Manager) scan(ctx context.Context) {
 		m.logger.Debug("serial scan", "ports", len(ports))
 	}
 	for _, port := range ports {
+		if presenceKnown && !containsPort(present, port) {
+			continue
+		}
 		m.mu.Lock()
 		_, busy := m.byPort[port]
 		switch {
@@ -312,9 +353,7 @@ func (c *connection) setState(state, problem string) {
 	previous := c.status.State
 	c.status.State = state
 	c.status.Error = problem
-	if c.status.DeviceID != "" && (m.byID[c.status.DeviceID] == nil || m.byID[c.status.DeviceID] == c) {
-		m.history[c.status.DeviceID] = c.status
-	}
+	c.remember()
 	deviceID, port := c.status.DeviceID, c.port
 	m.mu.Unlock()
 	if previous == state && problem == "" {
@@ -389,7 +428,7 @@ func (c *connection) run(ctx context.Context) {
 		return
 	}
 	c.mgr.byID[h.ID] = c
-	c.mgr.history[h.ID] = c.status
+	c.remember()
 	c.mgr.mu.Unlock()
 	for h.Mode == "FACTORY" {
 		c.setState("factory", "switch device to NORMAL mode after factory testing")
@@ -558,7 +597,7 @@ func (c *connection) querySetting(setting, command string) error {
 		c.status.Settings = map[string]int{}
 	}
 	c.status.Settings[setting] = v
-	c.mgr.history[c.status.DeviceID] = c.status
+	c.remember()
 	c.mgr.mu.Unlock()
 	c.mgr.logger.Debug("device setting read", "device_id", c.status.DeviceID, "setting", setting, "value", v)
 	return nil
@@ -582,7 +621,7 @@ func (c *connection) ping() error {
 	now := time.Now()
 	c.mgr.mu.Lock()
 	c.status.LastHeartbeatAt = &now
-	c.mgr.history[c.status.DeviceID] = c.status
+	c.remember()
 	c.mgr.mu.Unlock()
 	return nil
 }

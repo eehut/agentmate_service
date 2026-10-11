@@ -270,7 +270,7 @@ func TestATCommandDebugLogsOmitPayload(t *testing.T) {
 func TestSetStateLogsTransitions(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	m := &Manager{logger: logger, byID: map[string]*connection{}, history: map[string]Status{}}
+	m := &Manager{logger: logger, byID: map[string]*connection{}, history: map[string]deviceRecord{}}
 	c := &connection{mgr: m, port: "/dev/cu.test", status: Status{DeviceID: strings.Repeat("a", 32), Port: "/dev/cu.test", State: "probing"}}
 	c.setState("factory", "")
 	c.setState("online", "")

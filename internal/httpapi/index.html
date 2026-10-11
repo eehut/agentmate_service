@@ -322,7 +322,7 @@
           const card = text("article", "device-card", "");
           card.append(text("h3", "", `${device.model || "AgentMate"} · ${device.device_id.slice(-8)}`));
           card.append(text("p", "", `${deviceStates[device.state] || device.state} · 固件 ${device.firmware || "未知"} · 会话槽 ${device.max_sessions ?? "?"}`));
-          card.append(text("p", "", `端口 ${device.port} · 最近心跳 ${dateText(device.last_heartbeat_at)}`));
+          card.append(text("p", "", `${device.port ? `端口 ${device.port}` : "未连接"} · 最近心跳 ${dateText(device.last_heartbeat_at)}`));
           card.append(text("p", "", "本机 USB 直连"));
           if (device.error) card.append(text("p", "", `详情：${device.error}`));
           if (device.state === "online" && device.can_configure !== false) {

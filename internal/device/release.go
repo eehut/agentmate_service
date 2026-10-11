@@ -42,7 +42,8 @@ func (p *portPause) error() error {
 // pausedStatus is called with m.mu held. Pausing overlays the worker's state
 // rather than modifying fields the worker reads without locking.
 func (m *Manager) pausedStatus(s Status) Status {
-	if p := m.paused[s.Port]; p != nil && p.id == s.DeviceID {
+	if port, p := m.pausedPort(s.DeviceID); p != nil {
+		s.Port = port
 		s.State, s.Error = "ejecting", ""
 		if p.finished() {
 			if err := p.error(); err != nil {
@@ -55,40 +56,50 @@ func (m *Manager) pausedStatus(s Status) Status {
 	return s
 }
 
+// pausedPort is called with m.mu held. The device ID labels the release action;
+// it does not assert which device will next be found on this port.
+func (m *Manager) pausedPort(id string) (string, *portPause) {
+	if c := m.byID[id]; c != nil {
+		if p := m.paused[c.port]; p != nil && p.id == id {
+			return c.port, p
+		}
+		return "", nil
+	}
+	for port, p := range m.paused {
+		if p.id == id {
+			return port, p
+		}
+	}
+	return "", nil
+}
+
 // Eject prevents new probes before interrupting the worker. Success means the
 // serial descriptor is closed and the worker can no longer write to it.
 func (m *Manager) Eject(ctx context.Context, id string) error {
 	m.mu.Lock()
-	s, known := m.history[id]
-	if c := m.byID[id]; c != nil {
-		s, known = c.status, true
-	}
-	if !known || s.Port == "" {
-		m.mu.Unlock()
-		return ErrNotFound
-	}
-	p := m.paused[s.Port]
-	if p != nil && p.id != id {
-		m.mu.Unlock()
-		return ErrConflict
-	}
+	port, p := m.pausedPort(id)
 	if p == nil {
-		c := m.byPort[s.Port]
-		if c != nil && c.status.DeviceID != "" && c.status.DeviceID != id {
+		c := m.byID[id]
+		if c == nil {
+			_, known := m.history[id]
+			m.mu.Unlock()
+			if known {
+				return ErrOffline
+			}
+			return ErrNotFound
+		}
+		port = c.port
+		if m.byPort[port] != c || m.paused[port] != nil {
 			m.mu.Unlock()
 			return ErrConflict
 		}
 		p = &portPause{id: id, worker: c}
-		m.paused[s.Port] = p
-		m.logger.Info("device release requested", "device_id", id, "port", s.Port)
-		if c != nil {
-			// Cancellation is immediate; closing can block, so it runs without
-			// holding the manager lock or delaying the caller's deadline.
-			c.cancel()
-			go c.interrupt()
-		} else {
-			m.logger.Info("device released", "device_id", id, "port", s.Port)
-		}
+		m.paused[port] = p
+		m.logger.Info("device release requested", "device_id", id, "port", port)
+		// Cancellation is immediate; closing can block, so it runs without
+		// holding the manager lock or delaying the caller's deadline.
+		c.cancel()
+		go c.interrupt()
 	}
 	m.mu.Unlock()
 	if p.worker != nil {
@@ -106,22 +117,28 @@ func (m *Manager) Eject(ctx context.Context, id string) error {
 
 func (m *Manager) Reconnect(id string) error {
 	m.mu.Lock()
-	s, known := m.history[id]
-	if !known {
+	_, known := m.history[id]
+	if !known && m.byID[id] == nil {
 		m.mu.Unlock()
 		return ErrNotFound
 	}
-	if p := m.paused[s.Port]; p != nil {
-		if p.id != id || !p.finished() || p.error() != nil {
+	for _, p := range m.paused {
+		if p.id == id && (!p.finished() || p.error() != nil) {
 			m.mu.Unlock()
 			return ErrConflict
 		}
-		delete(m.paused, s.Port)
 	}
-	delete(m.attempts, s.Port)
-	delete(m.nextAttempt, s.Port)
+	for port, p := range m.paused {
+		if p.id != id {
+			continue
+		}
+		delete(m.paused, port)
+		delete(m.attempts, port)
+		delete(m.nextAttempt, port)
+		m.logger.Info("serial port pause cleared", "device_id", id, "port", port, "reason", "user_request")
+	}
 	m.mu.Unlock()
-	m.logger.Info("device reconnect enabled", "device_id", id, "port", s.Port, "reason", "user_request")
+	m.logger.Info("device reconnect enabled", "device_id", id, "reason", "user_request")
 	select {
 	case m.wake <- struct{}{}:
 	default:
@@ -129,35 +146,38 @@ func (m *Manager) Reconnect(id string) error {
 	return nil
 }
 
-func (m *Manager) refreshPausedPorts() {
+// refreshPortPresence checks channels without opening them or consulting device
+// history. Failure to enumerate is not evidence that a channel was removed.
+func (m *Manager) refreshPortPresence() ([]string, bool) {
 	m.mu.Lock()
-	observed := make(map[string]*portPause, len(m.paused))
+	connections := make(map[string]*connection, len(m.byPort))
+	for port, c := range m.byPort {
+		connections[port] = c
+	}
+	pauses := make(map[string]*portPause, len(m.paused))
 	for port, p := range m.paused {
-		observed[port] = p
+		pauses[port] = p
 	}
 	m.mu.Unlock()
-	if len(observed) == 0 {
-		return
-	}
 	ports, err := m.present(m.ports)
 	if err != nil {
 		m.logger.Warn("serial presence enumeration failed", "error", err)
-		return
+		return nil, false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for port, p := range observed {
+	for port, c := range connections {
+		if m.byPort[port] == c && c.ctx.Err() == nil && !containsPort(ports, port) {
+			c.cancel()
+			go c.interrupt()
+		}
+	}
+	for port, p := range pauses {
+		// Do not apply an older enumeration result to a concurrent release.
 		if m.paused[port] != p {
 			continue
 		}
-		present := false
-		for _, candidate := range ports {
-			if port == candidate || strings.HasPrefix(strings.ToUpper(port), "COM") && strings.EqualFold(port, candidate) {
-				present = true
-				break
-			}
-		}
-		if !present {
+		if !containsPort(ports, port) {
 			p.absent = true
 		}
 		if p.absent && p.finished() && p.error() == nil {
@@ -167,6 +187,16 @@ func (m *Manager) refreshPausedPorts() {
 			m.logger.Info("device reconnect enabled", "device_id", p.id, "port", port, "reason", "port_removed")
 		}
 	}
+	return ports, true
+}
+
+func containsPort(ports []string, port string) bool {
+	for _, candidate := range ports {
+		if port == candidate || strings.HasPrefix(strings.ToUpper(port), "COM") && strings.EqualFold(port, candidate) {
+			return true
+		}
+	}
+	return false
 }
 
 // presentPorts enumerates without opening devices. Explicit Unix paths may be
@@ -243,7 +273,7 @@ drained:
 	if m.byID[id] == c {
 		delete(m.byID, id)
 		c.status.State = "offline"
-		m.history[id] = c.status
+		c.remember()
 	}
 	if c.done != nil {
 		close(c.done)
