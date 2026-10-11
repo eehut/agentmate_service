@@ -79,6 +79,10 @@ journalctl --user -u agentmate.service -f
 
 若要在终端直接运行 `agentmate`，将 `~/.agentmate/bin` 加入 shell PATH。例如在 shell 启动文件中加入 `export PATH="$HOME/.agentmate/bin:$PATH"`。
 
+## 服务更新
+
+Web 面板提供手动检查最新稳定版和服务升级，支持官方用户级安装的 macOS、Linux、Windows 服务。操作仅允许本机同源请求；升级会重启监控服务，清空内存会话状态，但不停止 agent。启动失败会尝试回退旧二进制，不升级设备固件或其他节点。接口、限制和发布约定见 [服务更新](docs/service_updates.md)。
+
 ## 运行 daemon
 
 ```bash

@@ -49,6 +49,7 @@ type Server struct {
 	relay        *remote.Server
 	sources      *sources.Manager
 	devices      deviceController
+	updates      updateController
 	sourceWrites sync.Mutex
 }
 
@@ -78,6 +79,9 @@ func (s *Server) routes() http.Handler {
 		mux.Handle("/images/", http.StripPrefix("/images/", http.FileServer(http.FS(images))))
 	}
 	mux.HandleFunc("/healthz", s.health)
+	mux.HandleFunc("GET /v1/update", s.updateStatus)
+	mux.HandleFunc("POST /v1/update/check", s.updateAction)
+	mux.HandleFunc("POST /v1/update/upgrade", s.updateAction)
 	if s.manager != nil {
 		mux.HandleFunc("/v1/events", s.events)
 		mux.HandleFunc("/v1/context-usage", s.contextUsage)
@@ -415,8 +419,11 @@ func NewDaemon(manager *service.Manager, logger *slog.Logger, usage *codexusage.
 	}
 	return s.routes()
 }
-func NewUnified(local *service.Manager, manager *sources.Manager, logger *slog.Logger, devices *device.Manager, relay *remote.Server) http.Handler {
+func NewUnified(local *service.Manager, manager *sources.Manager, logger *slog.Logger, devices *device.Manager, relay *remote.Server, updates ...updateController) http.Handler {
 	s := &Server{manager: local, statusSource: manager, sources: manager, logger: logger, usage: manager.Usage(), relay: relay}
+	if len(updates) > 0 {
+		s.updates = updates[0]
+	}
 	if devices != nil {
 		s.devices = devices
 	}

@@ -1,0 +1,65 @@
+// Exercise the actual panel's update handlers without a browser or a running service.
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const html = fs.readFileSync(path.join(__dirname, '../internal/httpapi/index.html'), 'utf8');
+const block = html.slice(html.indexOf('      let updateView = null;'), html.indexOf('      let pending = false;'));
+assert.ok(block.includes('async function refreshUpdate'));
+const elements = new Map();
+function byId(id) {
+  if (!elements.has(id)) elements.set(id, {hidden:true, disabled:false, textContent:'', listeners:{}, addEventListener(event, fn) {this.listeners[event] = fn;}});
+  return elements.get(id);
+}
+let current = {current_version:'1.0.0',platform:'darwin/arm64',available:false,can_upgrade:false};
+let status = 200;
+let requests = [];
+let allowed = true;
+const context = vm.createContext({byId, dateText:x=>x, confirm:()=>allowed, setInterval(){}, fetch:async(url, options={}) => {
+  requests.push({url,options});
+  if (status === 'offline') throw new Error('offline');
+  const ok = status >= 200 && status < 300;
+  const body = url.endsWith('/upgrade') ? {id:'job',target_version:'2.0.0',phase:'downloading'} : current;
+  return {status,ok,headers:{get:()=> 'application/json'},json:async()=>body,text:async()=>JSON.stringify(body)};
+}});
+vm.runInContext(block + '\nglobalThis.updateTest={renderUpdate,refreshUpdate};',context);
+const tick = () => new Promise(resolve=>setImmediate(resolve));
+(async()=>{
+  await tick();
+  assert.equal(byId('service-update').hidden,false);
+  assert.equal(byId('update-upgrade').hidden,true);
+  assert.equal(requests.filter(x=>x.options.method==='POST').length,0,'initial load must not check the release server');
+  current = {...current,latest:{version:'2.0.0',notes_url:'https://git.eehut.com/notes'},available:true,can_upgrade:true,checked_at:'today'};
+  await byId('update-check').listeners.click();
+  await context.updateTest.refreshUpdate();
+  assert.equal(byId('update-upgrade').hidden,false);
+  assert.equal(byId('update-upgrade').disabled,false);
+  const before = requests.length;
+  allowed=false;
+  await byId('update-upgrade').listeners.click();
+  assert.equal(requests.length,before,'cancelled confirmation must not upgrade');
+  allowed=true;
+  current = {...current,can_upgrade:false,operation:{id:'job',phase:'downloading',target_version:'2.0.0'}};
+  await byId('update-upgrade').listeners.click();
+  assert.equal(byId('update-check').disabled,true);
+  const upgrade = requests.find(x=>x.url.endsWith('/upgrade'));
+  assert.deepEqual(JSON.parse(upgrade.options.body),{target_version:'2.0.0'});
+  status='offline';
+  await context.updateTest.refreshUpdate();
+  assert.match(byId('update-result').textContent,/等待服务重启/);
+  status=200;
+  current={...current,current_version:'2.0.0',operation:{id:'job',phase:'succeeded',target_version:'2.0.0'}};
+  await context.updateTest.refreshUpdate();
+  assert.match(byId('update-result').textContent,/升级成功/);
+  assert.equal(byId('update-check').disabled,false);
+  current.operation={phase:'rolled_back',target_version:'2.0.0',error:'new service did not start'};
+  await context.updateTest.refreshUpdate();
+  assert.match(byId('update-result').textContent,/已恢复旧版本/);
+  current.operation={phase:'failed',target_version:'2.0.0',error:'checksum mismatch'};
+  await context.updateTest.refreshUpdate();
+  assert.match(byId('update-result').textContent,/checksum mismatch/);
+  status=403;
+  await context.updateTest.refreshUpdate();
+  assert.equal(byId('service-update').hidden,true,'remote page must hide local update controls');
+  console.log('Update panel behavior passed');
+})().catch(error=>{console.error(error);process.exitCode=1;});

@@ -41,6 +41,7 @@ import (
 	"agentmate/internal/plainlog"
 	"agentmate/internal/remote"
 	"agentmate/internal/service"
+	"agentmate/internal/update"
 	"agentmate/internal/version"
 )
 
@@ -59,6 +60,9 @@ func main() {
 	// 先判断长度再按下标取值，避免没有参数时越界。
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "update-apply":
+			runUpdateApply(os.Args[2:])
+			return
 		case "hook":
 			// 切片表达式 a[2:] 表示从下标 2 到末尾，这里把子命令后面的 flag 切出去。
 			runHook(os.Args[2:])
@@ -265,7 +269,20 @@ func serveUnified(configPath string, cfg nodeconfig.Config, logger *slog.Logger)
 		case <-time.After(3 * time.Second):
 		}
 	}()
-	handler := httpapi.NewUnified(local, manager, logger, devices, relay)
+	home, homeErr := os.UserHomeDir()
+	if homeErr != nil {
+		return fmt.Errorf("resolve update home: %w", homeErr)
+	}
+	updates, updateErr := update.New(home, version.Version, cfg.Listen, logger)
+	if updateErr != nil {
+		logger.Warn("service updates unavailable", "error", updateErr)
+	}
+	var handler http.Handler
+	if updates != nil {
+		handler = httpapi.NewUnified(local, manager, logger, devices, relay, updates)
+	} else {
+		handler = httpapi.NewUnified(local, manager, logger, devices, relay)
+	}
 	web := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	defer web.Close()
 	webListener, err := net.Listen("tcp", cfg.Listen)

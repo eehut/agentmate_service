@@ -162,6 +162,16 @@
       <div class="server-actions"><button id="server-add" type="button" hidden>添加远程来源</button><button id="access-export" type="button" hidden>查看节点接入信息</button><button id="access-copy" type="button" hidden>复制接入信息</button></div>
       <div id="access-container" hidden><p>其他节点使用本机可达的 HTTPS 地址（默认端口 8766）。下面的令牌和证书指纹仅用于配置远程来源，请妥善保管。</p><textarea id="access-data" readonly aria-label="节点接入信息"></textarea></div>
     </section>
+    <section id="service-update" aria-labelledby="service-update-title" hidden>
+      <div class="section-head"><h2 id="service-update-title">服务更新</h2></div>
+      <div class="device-card">
+        <p id="update-versions">正在读取版本…</p>
+        <p id="update-checked"></p>
+        <a id="update-notes" target="_blank" rel="noopener noreferrer" hidden>发布说明</a>
+        <div class="server-actions"><button id="update-check" type="button">检查更新</button><button id="update-upgrade" type="button" hidden>升级服务</button></div>
+        <p id="update-result" role="status" aria-live="polite"></p>
+      </div>
+    </section>
     <section class="overview" aria-label="会话概览">
       <div class="total"><strong class="total-number" id="total">—</strong><span class="total-label">个已识别会话</span></div>
       <div class="summary" id="summary"></div>
@@ -616,6 +626,72 @@
           showServerError("请复制已选中的接入信息。");
         }
       });
+      let updateView = null;
+      let updateBusy = false;
+      let updateWaiting = false;
+      let updateRefreshPending = false;
+      const updatePhases = {downloading:"正在下载",verifying:"正在校验",installing:"正在安装",restarting:"等待服务重启",recovering:"正在恢复旧版本",succeeded:"升级成功",rolled_back:"升级失败，已恢复旧版本",failed:"升级失败"};
+      function renderUpdate(data) {
+        updateView = data;
+        byId("service-update").hidden = false;
+        const phase = data.operation?.phase;
+        updateWaiting = !!phase && !["succeeded","rolled_back","failed"].includes(phase);
+        byId("update-versions").textContent = `当前版本 ${data.current_version} · ${data.platform}` + (data.latest ? ` · 最新稳定版 ${data.latest.version}` : "");
+        byId("update-checked").textContent = data.checked_at ? `上次检查 ${dateText(data.checked_at)}` : "尚未检查更新";
+        const notes = byId("update-notes");
+        notes.hidden = !data.latest?.notes_url;
+        if (data.latest?.notes_url) notes.href = data.latest.notes_url;
+        byId("update-check").disabled = updateBusy || updateWaiting;
+        const upgrade = byId("update-upgrade");
+        upgrade.hidden = !data.can_upgrade;
+        upgrade.disabled = updateBusy || updateWaiting;
+        const parts = [];
+        if (phase) parts.push(`${updatePhases[phase] || phase} · ${data.operation.target_version}${data.operation.error ? "：" + data.operation.error : ""}`);
+        if (data.check_error) parts.push(`检查失败：${data.check_error}`);
+        if (data.unsupported_reason) parts.push(`自动升级不可用：${data.unsupported_reason}`);
+        if (!phase && !data.check_error && data.checked_at) parts.push(data.available ? "发现新版本" : "当前已是最新稳定版或更新版本");
+        byId("update-result").textContent = parts.join("；");
+      }
+      async function refreshUpdate() {
+        if (updateBusy || updateRefreshPending) return;
+        updateRefreshPending = true;
+        try {
+          const response = await fetch("/v1/update", {cache:"no-store"});
+          if (response.status === 403) { byId("service-update").hidden = true; return; }
+          if (response.status === 404 && updateWaiting) {
+            byId("update-result").textContent = "服务已恢复，但该版本不提供升级状态接口。请查看服务版本与升级日志。"; return;
+          }
+          if (response.ok) renderUpdate(await response.json());
+          else if (updateWaiting) byId("update-result").textContent = "等待服务重启…";
+        } catch (_) {
+          if (updateWaiting) byId("update-result").textContent = "等待服务重启…";
+        } finally { updateRefreshPending = false; }
+      }
+      byId("update-check").addEventListener("click", async () => {
+        updateBusy = true; byId("update-check").disabled = true;
+        byId("update-result").textContent = "正在检查更新…";
+        try {
+          const response = await fetch("/v1/update/check", {method:"POST",headers:{"Content-Type":"application/json"},body:"{}"});
+          if ((response.headers.get("Content-Type") || "").includes("application/json")) renderUpdate(await response.json());
+          else throw new Error(await response.text());
+        } catch(error) { byId("update-result").textContent = `检查失败：${error.message}`; }
+        finally { updateBusy = false; byId("update-check").disabled = updateWaiting; }
+      });
+      byId("update-upgrade").addEventListener("click", async () => {
+        if (!updateView?.can_upgrade || updateBusy || updateWaiting) return;
+        if (!confirm(`升级到 ${updateView.latest.version}？监控会短暂中断，内存中的会话状态会清空，Agent 本身继续运行。设备固件不会升级。`)) return;
+        updateBusy = true; updateWaiting = true;
+        byId("update-check").disabled = true; byId("update-upgrade").disabled = true;
+        byId("update-result").textContent = "正在提交升级…";
+        try {
+          const response = await fetch("/v1/update/upgrade", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({target_version:updateView.latest.version})});
+          if (!response.ok) { updateWaiting = false; throw new Error(await response.text()); }
+          const operation = await response.json(); renderUpdate({...updateView,operation,can_upgrade:false});
+        } catch(error) { byId("update-result").textContent = `升级请求未确认：${error.message}。正在查询服务状态…`; }
+        finally { updateBusy = false; await refreshUpdate(); }
+      });
+      refreshUpdate();
+      setInterval(refreshUpdate, 2000);
       let pending = false;
       let hasData = false;
       async function refresh() {
