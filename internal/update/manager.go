@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -520,7 +519,7 @@ func (m *Manager) prepareFiles(ctx context.Context, op *Operation) error {
 func verifyVersion(ctx context.Context, exe, v string) error {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, exe, "version").Output()
+	out, err := backgroundCommand(ctx, exe, "version").Output()
 	if err != nil {
 		return fmt.Errorf("candidate version check: %w", err)
 	}
