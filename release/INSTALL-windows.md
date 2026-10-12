@@ -3,12 +3,14 @@
 解压后执行：
 
 ```powershell
-.\install.ps1
+.\install.cmd
 # 只收集远程来源，不安装本机 hooks：
-.\install.ps1 -SkipHooks
+.\install.cmd -SkipHooks
 # 指定 provider；替换已有 hooks 需显式指定：
-.\install.ps1 -Providers codex,claude -ReplaceHooks
+.\install.cmd -Providers codex,claude -ReplaceHooks
 ```
+
+`install.cmd` 自动以 `-ExecutionPolicy Bypass` 启动仅用于本次安装的 PowerShell 进程，无需先执行 `Set-ExecutionPolicy`，不修改用户或系统的执行策略。已有参数继续传给 `install.ps1`；也可以直接运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1`。
 
 以当前普通用户安装至 ~/.agentmate/bin，配置登录计划任务 AgentMate-<用户 SID>，默认检测 Codex/Claude 并配置 hooks。面板 http://127.0.0.1:8765/，Windows hooks 独立监听回环端口 8768，COM 口设备自动发现。WSL 和远程服务器安装同一服务，在 Windows 面板添加来源并分别启用。
 

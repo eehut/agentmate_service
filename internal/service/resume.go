@@ -68,6 +68,9 @@ func (m *Manager) ResumeRuntimeTurn(provider, sessionID, turnID string, startedA
 	defer m.mu.Unlock()
 	key := provider + ":" + sessionID
 	s, exists := m.sessions[key]
+	if !exists {
+		s, exists = m.deleted[key]
+	}
 	if !exists || s.State != model.StateEnded {
 		return false
 	}

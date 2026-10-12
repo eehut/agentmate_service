@@ -75,10 +75,25 @@ const device = {device_id:'a'.repeat(32),key:'device-key',action_path:'/v1/devic
 let runtime = {settings:{session_timeout_minutes:5},config:{sources:[{id:'remote',name:'HSVR',url:'https://example.test:8766',enabled:true,fingerprint:'a'.repeat(64)}]},sources:[{id:'remote',name:'HSVR',url:'https://example.test:8766',enabled:true,state:'online'}],local:{providers:[{name:'Codex',detected:true,hooks_installed:true}]},clients:[],remote_enabled:true};
 const requests = [], intervals = [];
 let offline = false;
-const context = vm.createContext({document:{title:'',getElementById:byId,createElement:tag=>new Element(tag),createTextNode:value=>{const el = new Element('#text'); el.textContent=value; return el;},querySelector:selector=>selector === '.tabs' ? tabs : null,querySelectorAll:selector=>selector === '.tabs button' ? tabs.children : []},navigator:{clipboard:{writeText:async()=>{}}},confirm:()=>false,setInterval:fn=>intervals.push(fn),fetch:async(url, options={})=>{
+let confirmation = false;
+let rejectHistory = false;
+let historyGate = null;
+const context = vm.createContext({document:{title:'',getElementById:byId,createElement:tag=>new Element(tag),createTextNode:value=>{const el = new Element('#text'); el.textContent=value; return el;},querySelector:selector=>selector === '.tabs' ? tabs : null,querySelectorAll:selector=>selector === '.tabs button' ? tabs.children : []},navigator:{clipboard:{writeText:async()=>{}}},confirm:()=>confirmation,setInterval:fn=>intervals.push(fn),fetch:async(url, options={})=>{
   requests.push({url,options});
   if (offline) throw new Error('offline');
   let body = {};
+  if (url === '/v1/sessions' && options.method === 'DELETE') {
+    if (historyGate) await historyGate;
+    if (rejectHistory) return {ok:false,status:409,text:async()=> 'session is not ended'};
+    const ref = JSON.parse(options.body);
+    sessions = sessions.filter(item => item.state !== 'ended' || item.provider !== ref.provider || item.session_id !== ref.session_id || (item.source_id || '') !== ref.source_id || (item.source_epoch || '') !== ref.source_epoch);
+    return {ok:true,status:204};
+  }
+  if (url === '/v1/sessions/clear-ended') {
+    const scope = JSON.parse(options.body), before = sessions.length;
+    sessions = sessions.filter(item => item.state !== 'ended' || scope.source_id && (item.source_id !== scope.source_id || (item.source_epoch || '') !== scope.source_epoch));
+    body = {deleted:before-sessions.length};
+  }
   if (url === '/v1/auth') body={password_set:true,authenticated:true,can_setup:true};
   if (url === '/v1/web-access') body={external_access:false,listen:'127.0.0.1:8765',active_listen:'127.0.0.1:8765',restart_required:false,can_configure:true,can_restart:true};
   if (url === '/v1/status') body={total:sessions.length,sessions};
@@ -149,6 +164,47 @@ const switchView = async view => { await tabs.fire('click',tabs.children.find(x=
   assert.deepEqual(JSON.parse(deviceRequest.options.body),{tft_brightness:80});
   assert.equal(deviceRequest.options.method,'PATCH');
   await switchView('sessions');
+  assert.equal(byId('clear-ended').hidden,true,'finished tasks are not ended sessions');
+  sessions.push(
+    {provider:'codex',session_id:'ended',source_id:'local-node',host_label:'LOCAL',state:'ended',last_event_at:stamp},
+    {provider:'codex',session_id:'ended',source_id:'remote-node',source_epoch:'epoch',host_label:'HSVR',state:'ended',last_event_at:stamp}
+  );
+  await intervals[1]();
+  assert.equal(byId('sessions').querySelectorAll('button').filter(x=>x.textContent==='删除记录').length,2,'only ended cards have delete controls');
+  assert.equal(stateButton('ended').textContent,'已结束2');
+  await byId('state-filters').fire('click',stateButton('ended'));
+  assert.equal(byId('sessions').children.length,2,'history filter excludes completed but live tasks');
+  await byId('state-filters').fire('click',stateButton('all'));
+  let remove = byId('sessions').querySelectorAll('button').find(x=>x.textContent==='删除记录');
+  await remove.fire('click');
+  assert.equal(requests.filter(x=>x.options.method==='DELETE').length,0,'cancel must not send a deletion');
+  confirmation=true; rejectHistory=true;
+  await remove.fire('click');
+  assert.match(byId('session-history-result').textContent,/状态已变化/);
+  assert.equal(byId('sessions').children.length,6,'failed deletion keeps the snapshot');
+  rejectHistory=false;
+  await byId('host-filters').fire('click',hostButton('HSVR'));
+  await byId('clear-ended').fire('click');
+  const cleanup = requests.find(x=>x.url==='/v1/sessions/clear-ended');
+  assert.deepEqual(JSON.parse(cleanup.options.body),{source_id:'remote-node',source_epoch:'epoch'},'bulk cleanup respects selected source');
+  assert.equal(sessions.length,5,'remote cleanup preserves the local record and live remote task');
+  await byId('clear-filters').fire('click');
+  remove = byId('sessions').querySelectorAll('button').find(x=>x.textContent==='删除记录');
+  let releaseHistory;
+  historyGate = new Promise(resolve=>{releaseHistory=resolve;});
+  const deletion = remove.fire('click');
+  assert.equal(byId('clear-ended').disabled,true,'disable other deletion actions while pending');
+  const requestCount = requests.filter(x=>x.options.method==='DELETE').length;
+  await remove.fire('click');
+  assert.equal(requests.filter(x=>x.options.method==='DELETE').length,requestCount,'ignore repeated clicks');
+  releaseHistory(); await deletion; historyGate=null;
+  const single = requests.filter(x=>x.options.method==='DELETE').at(-1);
+  assert.deepEqual(JSON.parse(single.options.body),{source_id:'local-node',source_epoch:'',provider:'codex',session_id:'ended'});
+  assert.equal(sessions.length,4,'single deletion preserves all live sessions');
+  assert.equal(byId('sessions').children.length,4,'successful deletion refreshes immediately');
+  assert.match(byId('session-history-result').textContent,/已删除 1/);
+  assert.equal(byId('clear-ended').hidden,true);
+  confirmation=false;
   offline=true; await intervals[1]();
   assert.equal(byId('connection-text').textContent,'连接中断');
   assert.equal(byId('sessions').children.length,4,'keep last snapshot while offline');

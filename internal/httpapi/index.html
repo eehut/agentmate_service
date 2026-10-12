@@ -383,6 +383,10 @@
           <div class="filters" id="state-filters" aria-label="按状态筛选"></div>
           <div class="hosts" id="host-filters" aria-label="按来源筛选"></div>
         </div>
+        <div class="toolbar">
+          <button type="button" class="btn" id="clear-ended" hidden>清理已结束</button>
+          <span class="quiet" id="session-history-result" role="status" aria-live="polite"></span>
+        </div>
         <div class="sheet">
           <div id="sessions"></div>
           <div class="empty" id="empty" hidden><h2 id="empty-title">还没有识别到会话</h2><p id="empty-message">启动 Codex 或 Claude Code 后，会话会显示在这里。</p><p><button type="button" class="btn" id="clear-filters" hidden>显示全部会话</button></p></div>
@@ -713,6 +717,8 @@
       let latestStatus = null;
       let hostFilter = "";
       let stateFilter = "all";
+      let historyBusy = false;
+      let historyRevision = 0;
       const hostLabel = session => session.host_label || "LOCAL";
       function chip(label, tone) {
         const el = text("span", "chip", "");
@@ -776,6 +782,16 @@
         const detail = text("button", "text-btn", "详情"); detail.type = "button";
         detail.setAttribute("aria-label", `${projectName(session)} 会话详情`);
         detail.addEventListener("click", () => openDetail(session)); side.append(detail);
+        if (session.state === "ended") {
+          const remove = text("button", "text-btn", "删除记录"); remove.type = "button";
+          remove.disabled = historyBusy;
+          remove.setAttribute("aria-label", `删除 ${hostLabel(session)} ${session.session_short_name || projectName(session)} 的已结束会话记录`);
+          remove.addEventListener("click", () => {
+            if (historyBusy || !confirm(`删除 ${hostLabel(session)} · ${session.session_short_name || projectName(session)} 的已结束会话记录？`)) return;
+            return changeHistory("/v1/sessions", "DELETE", {source_id:session.source_id || "", source_epoch:session.source_epoch || "", provider:session.provider, session_id:session.session_id});
+          });
+          side.append(remove);
+        }
         el.append(main, side); return el;
       }
       function openDetail(session) {
@@ -799,7 +815,8 @@
       function matchesFilter(item) {
         if (stateFilter === "attention") return attention.has(item.state);
         if (stateFilter === "running") return running.has(item.state);
-        if (stateFilter === "other") return !attention.has(item.state) && !running.has(item.state);
+        if (stateFilter === "ended") return item.state === "ended";
+        if (stateFilter === "other") return !attention.has(item.state) && !running.has(item.state) && item.state !== "ended";
         return true;
       }
       function filterButton(key, label, current, dataKey, count) {
@@ -822,9 +839,11 @@
         const hosts = [...new Set(all.map(hostLabel))].sort();
         if (!hosts.includes(hostFilter)) hostFilter = "";
         const pool = all.filter(item => !hostFilter || hostLabel(item) === hostFilter);
-        const counts = {all:pool.length, attention:pool.filter(item => attention.has(item.state)).length, running:pool.filter(item => running.has(item.state)).length};
-        counts.other = counts.all - counts.attention - counts.running;
-        replaceFilters("state-filters", [["all", "全部"], ["attention", "需关注"], ["running", "进行中"], ["other", "其他"]].map(([key, label]) => filterButton(key, label, stateFilter, "filter", counts[key])), "filter");
+        byId("clear-ended").hidden = !pool.some(item => item.state === "ended");
+        byId("clear-ended").disabled = historyBusy;
+        const counts = {all:pool.length, attention:pool.filter(item => attention.has(item.state)).length, running:pool.filter(item => running.has(item.state)).length, ended:pool.filter(item => item.state === "ended").length};
+        counts.other = counts.all - counts.attention - counts.running - counts.ended;
+        replaceFilters("state-filters", [["all", "全部"], ["attention", "需关注"], ["running", "进行中"], ["ended", "已结束"], ["other", "其他"]].map(([key, label]) => filterButton(key, label, stateFilter, "filter", counts[key])), "filter");
         replaceFilters("host-filters", ["", ...hosts].map(host => filterButton(host, host || "全部来源", hostFilter, "host")), "host");
         const sessions = pool.filter(matchesFilter).sort((a, b) => sessionRank(a) - sessionRank(b) ||
           Date.parse(b.last_event_at || 0) - Date.parse(a.last_event_at || 0) ||
@@ -845,6 +864,40 @@
         if (button) { hostFilter = button.dataset.host; if (latestStatus) render(latestStatus); }
       });
       byId("clear-filters").addEventListener("click", () => { hostFilter = ""; stateFilter = "all"; if (latestStatus) render(latestStatus); });
+      async function changeHistory(path, method, body) {
+        if (historyBusy) return;
+        historyBusy = true; historyRevision++;
+        if (latestStatus) render(latestStatus);
+        const result = byId("session-history-result");
+        result.textContent = "正在删除已结束会话…";
+        let deleted = null;
+        try {
+          const response = await fetch(path, {method, headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+          if (!response.ok) {
+            if (response.status === 409) throw new Error("会话状态已变化，请刷新后再试。");
+            if (response.status === 404) throw new Error("会话记录已不存在，请刷新后再试。");
+            if (response.status === 401) throw new Error("登录已失效，请重新登录。");
+            throw new Error(await response.text());
+          }
+          deleted = method === "DELETE" ? 1 : (await response.json()).deleted;
+          const status = await fetch("/v1/status", {cache:"no-store"});
+          if (!status.ok) throw new Error(`HTTP ${status.status}`);
+          render(await status.json());
+          result.textContent = `已删除 ${deleted} 个已结束会话。`;
+        } catch (error) {
+          result.textContent = deleted === null ? `删除失败：${error.message}` : `已删除 ${deleted} 个已结束会话，状态刷新失败，正在重试…`;
+        } finally {
+          historyBusy = false;
+          if (latestStatus) render(latestStatus);
+        }
+      }
+      byId("clear-ended").addEventListener("click", () => {
+        if (historyBusy) return;
+        const ended = (latestStatus?.sessions || []).filter(item => item.state === "ended" && (!hostFilter || hostLabel(item) === hostFilter));
+        if (!ended.length || !confirm(`清理 ${hostFilter || "全部来源"} 的 ${ended.length} 个已结束会话？远程历史仅从当前面板移除。`)) return;
+        const scope = hostFilter ? {source_id:ended[0].source_id || "", source_epoch:ended[0].source_epoch || ""} : {};
+        return changeHistory("/v1/sessions/clear-ended", "POST", scope);
+      });
       let runtime = null;
       const sessionSettingsForm = byId("session-settings-form");
       const sessionTimeoutInput = byId("session-timeout");
@@ -1147,7 +1200,8 @@
       let pending = false;
       let hasData = false;
       async function refresh() {
-        if (pending) return;
+        if (pending || historyBusy) return;
+        const revision = historyRevision;
         pending = true;
         try {
           if (!authState?.authenticated && !await readAuth()) return;
@@ -1156,7 +1210,7 @@
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json();
           if (!data || !Array.isArray(data.sessions) && data.total !== 0) throw new Error("状态数据无效");
-          render(data);
+          if (revision === historyRevision) render(data);
           try {
             const usageResponse = await fetch("/v1/codex-usage", { cache: "no-store" });
             renderUsage(usageResponse.ok ? await usageResponse.json() : null);

@@ -73,7 +73,7 @@ for target in $targets; do
 	fi
 	cp docs/unified_nodes.md docs/service_updates.md "$package_dir/docs/"
 	if [ "$os" = windows ]; then
-		cp install.ps1 "$package_dir/"
+		cp install.ps1 install.cmd "$package_dir/"
 	else
 		cp install.sh "$package_dir/"
 		chmod 755 "$package_dir/agentmate" "$package_dir/install.sh"

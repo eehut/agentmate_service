@@ -111,7 +111,9 @@ func (s *Server) routes() http.Handler {
 	}
 	mux.HandleFunc("/v1/status", s.status)
 	mux.HandleFunc("/v1/codex-usage", s.codexUsage)
-	mux.HandleFunc("/v1/sessions", s.sessions)
+	mux.HandleFunc("GET /v1/sessions", s.sessions)
+	mux.HandleFunc("DELETE /v1/sessions", s.deleteEndedSession)
+	mux.HandleFunc("POST /v1/sessions/clear-ended", s.clearEndedSessions)
 	mux.HandleFunc("/v1/devices", s.deviceList)
 	mux.HandleFunc("/v1/devices/", s.deviceAction)
 	if s.access != nil {

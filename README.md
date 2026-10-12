@@ -43,7 +43,7 @@ go build -buildvcs=false -ldflags "-X agentmate/internal/version.Version=1.2.3" 
 ~/.agentmate/bin/agentmate configure-hooks --replace-hooks
 ```
 
-安装脚本支持 macOS、Linux 与 Windows（使用 install.ps1），会将 AgentMate 复制到 `~/.agentmate/bin/agentmate`。以普通用户运行，无需 `sudo`。安装过程中会输出系统与二进制检查、检测到的 provider、配置备份与 hook 写入情况。Hook 会为 PATH 中检测到的 provider（`codex` 和/或 `claude`）配置，并通过可执行文件的绝对路径调用，因此即使 `~/.agentmate/bin` 不在 PATH 中也能工作。
+安装脚本支持 macOS、Linux 与 Windows（使用 install.cmd 调用 install.ps1），会将 AgentMate 复制到 `~/.agentmate/bin/agentmate`。以普通用户运行，无需 `sudo`。安装过程中会输出系统与二进制检查、检测到的 provider、配置备份与 hook 写入情况。Hook 会为 PATH 中检测到的 provider（`codex` 和/或 `claude`）配置，并通过可执行文件的绝对路径调用，因此即使 `~/.agentmate/bin` 不在 PATH 中也能工作。
 
 安装完成后会启用用户级登录自启动并立即启动 daemon，重复安装会重启服务。macOS 使用 `~/Library/LaunchAgents/com.agentmate.daemon.plist`；Linux 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agentmate.service`，需要可连接的 systemd 用户服务。服务配置替换前会备份为 `*.agentmate-TIMESTAMP.bak`，服务配置与备份权限均为 `0600`。服务使用默认 daemon 参数，不加载 shell 启动文件。
 
@@ -94,7 +94,7 @@ Daemon 默认在 `127.0.0.1:8765` 提供浏览器与 API 服务。Hook 使用私
 
 例如 `agentmate daemon -listen 0.0.0.0:8000` 会在 8000 端口提供浏览器与 API，而 Codex 与 Claude Code hook 仍使用 socket。若要将 hook 发往 HTTP 端点，在启动 agent 的环境中设置 `AGENTMATE_ENDPOINT=http://127.0.0.1:8000/v1/events`，或显式传入 `hook -endpoint`。修改后需重启 daemon 并重新安装更新后的二进制，使已配置的 hook 使用新的 socket 默认值。
 
-在浏览器打开 `http://127.0.0.1:8765/`，首次使用会弹窗要求设置 8～64 个字符的访问密码（首次设置仅限本机）；登录后可查看所有已检测会话的实时面板（若按上文修改了 `-listen`，则使用对应端口）。页面与 `/v1/status` 共用 daemon 的 HTTP 端口，每两秒刷新；已结束的会话在 daemon 重启前仍可见。
+在浏览器打开 `http://127.0.0.1:8765/`，首次使用会弹窗要求设置 8～64 个字符的访问密码（首次设置仅限本机）；登录后可查看所有已检测会话的实时面板（若按上文修改了 `-listen`，则使用对应端口）。页面与 `/v1/status` 共用 daemon 的 HTTP 端口，每两秒刷新；已结束会话可用卡片上的“删除记录”单独删除，或用“清理已结束”按当前来源筛选批量清理。只有 `ended` 状态可删除，单轮任务完成、等待输入、超时和离线会话保留；操作不停止 Agent。远程历史仅从当前节点的面板和设备投影移除，来源节点及其他面板记录保留；会话恢复或来源重启后正常显示新状态。清理记录仅保存在内存中。
 
 在“设置 → 访问与服务”中开启“外部访问”，保存后点击“重启服务”，面板会改为监听 `0.0.0.0`，保持原端口。局域网其他电脑使用 `http://服务电脑的局域网IP:8765/` 访问并输入密码。关闭外部访问并重启后恢复 `127.0.0.1`，远程浏览器会断开，需回到本机面板。面板 HTTP 不加密，请仅在可信局域网使用；节点订阅继续使用独立的 HTTPS 接口。
 
@@ -108,7 +108,7 @@ Daemon 默认在 `127.0.0.1:8765` 提供浏览器与 API 服务。Hook 使用私
 
 本地标识固定为 LOCAL；远程名称为 3–8 个字母、数字或下划线，转大写后保持唯一。Session 短名按来源独立分配，设备标题为 `LOCAL*S1`、`WSL*S1`，agent 由图标识别。订阅客户端列表展示连接到本机的节点；设备只能在设备所在节点管理。
 
-Windows 安装使用 `.\install.ps1`，同样支持本地 hooks 和 COM 口设备。Windows + WSL + 远程服务器场景中，三处均安装服务，Windows 添加两个来源并连接设备即可。Windows hooks 的回环端口默认 8768，独立于面板监听；Unix 保留私有 socket。
+Windows 安装使用 `.\install.cmd`，同样支持本地 hooks 和 COM 口设备。Windows + WSL + 远程服务器场景中，三处均安装服务，Windows 添加两个来源并连接设备即可。Windows hooks 的回环端口默认 8768，独立于面板监听；Unix 保留私有 socket。
 
 接入、配置迁移和 API 详见 [统一节点](docs/unified_nodes.md)。服务、远程节点及固件必须配套使用协议 2，不支持旧运行协议。
 

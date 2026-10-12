@@ -1,3 +1,5 @@
+# Use install.cmd when execution policy prevents this script from starting.
+# Execution policy is checked before any commands in a .ps1 file can run.
 param(
  [string]$Binary = (Join-Path $PSScriptRoot 'agentmate.exe'),
  [switch]$SkipHooks,

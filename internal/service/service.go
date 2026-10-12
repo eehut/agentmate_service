@@ -21,6 +21,7 @@ type Manager struct {
 	nodeID       string
 	nextSession  uint32
 	sessions     map[string]model.Session
+	deleted      map[string]model.Session // minimal ended-session guards, excluded from snapshots
 	timeout      time.Duration
 	logger       *slog.Logger
 	clock        func() time.Time
@@ -129,6 +130,9 @@ func (m *Manager) Apply(event model.AgentEvent) (model.Session, error) {
 
 func (m *Manager) applyLocked(event model.AgentEvent, key string, now, receivedAt time.Time) (model.Session, error) {
 	s, exists := m.sessions[key] // map 读取返回 (值, 是否存在)。不存在时 s 是 Session 的零值。
+	if !exists {
+		s, exists = m.deleted[key]
+	}
 	if !exists {
 		if m.nextSession == ^uint32(0) {
 			return model.Session{}, fmt.Errorf("session short-name capacity reached")
@@ -276,6 +280,7 @@ func (m *Manager) applyLocked(event model.AgentEvent, key string, now, receivedA
 	}
 	// map 里存的是结构体值，不是指针。改完局部变量 s 后必须写回，否则修改会丢失。
 	m.sessions[key] = s
+	delete(m.deleted, key)
 	m.notify(Change{Provider: s.Provider, SessionID: s.SessionID, Kind: event.Event, At: now})
 	return s, nil
 }

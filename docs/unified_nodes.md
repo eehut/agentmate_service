@@ -15,6 +15,8 @@
 - 离线：保留最后会话并标记离线，冻结计时，清除过期配额，不影响其他来源。
 - 恢复：同步当前快照，不从快照推断或补发历史提醒。
 
+已结束会话可在会话卡片中删除，或按当前来源筛选批量清理。仅 `ended` 可删除，任务结果、等待、超时和离线状态都保留。本地删除通过会话管理器执行，并保留拒绝迟到事件及识别恢复所需的最小进程与 turn 守卫；远程历史仅从当前节点的汇总快照、面板和设备投影移除，不向来源节点发送写操作。远程重复快照不会恢复同一份已清理历史，会话恢复或来源启动代次变化后正常显示。所有清理信息仅在内存中。
+
 账号配额按来源区分，不相加，也不假定多台机器属于同一账号。设备容量有限，按状态优先级选择会话；配额按来源和 metric 稳定排序截取现有容量。
 
 订阅客户端页列出连接到本机的节点及最近通信时间。设备设置仅在设备所在节点的面板操作，开启面板外部访问并登录后，可在局域网控制该节点的设备；节点订阅协议仍不提供设备命令。
@@ -33,12 +35,12 @@ macOS/Linux：
 Windows：
 
 ```powershell
-.\install.ps1
-.\install.ps1 -SkipHooks
-.\install.ps1 -Providers codex,claude -ReplaceHooks
+.\install.cmd
+.\install.cmd -SkipHooks
+.\install.cmd -Providers codex,claude -ReplaceHooks
 ```
 
-两个脚本调用同一 Go 安装器。默认安装 PATH 中检测到的 Codex/Claude hooks；`--skip-hooks` 不修改 agent 配置，服务仍提供 hook 接口。已有配置合并并备份，只有显式 replace 才替换 hooks。
+Windows 的 `install.cmd` 使用仅作用于安装进程的 `-ExecutionPolicy Bypass` 调用 `install.ps1`，无需手动设置执行策略，也不改变用户或系统策略。各平台安装入口调用同一 Go 安装器。默认安装 PATH 中检测到的 Codex/Claude hooks；`--skip-hooks` 不修改 agent 配置，服务仍提供 hook 接口。已有配置合并并备份，只有显式 replace 才替换 hooks。
 
 Unix hooks 使用 `~/.agentmate/run/agentmate.sock`。Windows hooks 使用独立回环 HTTP 接口，默认 `127.0.0.1:8768`；面板地址与 hook 地址独立。Windows hook 客户端读取默认配置的 hook_listen；使用自定义配置或命令行临时覆盖 hook 地址时，需要显式设置 AGENTMATE_ENDPOINT。hook 不写 stdout，投递失败写 stderr 且非致命。Claude status-line 保留已有命令的输出。
 
@@ -74,6 +76,8 @@ Windows 命令使用 UTF-16 编码 PowerShell 包装器转发 UTF-8 stdin，Code
 | GET /v1/clients | 订阅客户端列表 |
 | GET /v1/access/export、POST /v1/access/export | 显式导出接入信息，不返回私钥；GET 支持本机无 Origin 的命令行请求 |
 | GET /v1/status、GET /v1/sessions | 汇总会话，含 source_id、source_epoch、host_label、session_short_name |
+| DELETE /v1/sessions | 删除一个已结束会话；JSON 为 source_id、source_epoch（本机留空）、provider、session_id；状态已变化返回 409 |
+| POST /v1/sessions/clear-ended | 批量清理已结束历史；空 JSON 对象清理全部来源，或指定 source_id 和 source_epoch；返回 deleted 数量 |
 | GET /v1/codex-usage | 来源分离的配额及带命名空间的平面列表 |
 | GET /v1/devices | 本机设备 |
 

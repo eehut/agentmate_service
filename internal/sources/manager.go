@@ -56,6 +56,7 @@ type Manager struct {
 	ctx         context.Context
 	logger      *slog.Logger
 	workers     sync.WaitGroup
+	dismissed   map[model.SessionRef]time.Time // remote history removed from this node's view
 }
 
 func New(path string, local remote.Source, usage remote.Usage, logger *slog.Logger) (*Manager, error) {
@@ -90,6 +91,9 @@ func (m *Manager) Snapshot() model.Status {
 			continue
 		}
 		for _, s := range c.projected.Snapshot().Sessions {
+			if m.dismissedLocked(s) {
+				continue
+			}
 			s.HostLabel = cfg.Name
 			all = append(all, s)
 		}
