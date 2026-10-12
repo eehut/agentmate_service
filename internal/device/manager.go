@@ -19,21 +19,26 @@ import (
 )
 
 type Status struct {
-	DeviceID        string         `json:"device_id"`
-	Port            string         `json:"port"`
-	Model           string         `json:"model,omitempty"`
-	Firmware        string         `json:"firmware,omitempty"`
-	State           string         `json:"state"`
-	MaxSessions     int            `json:"max_sessions,omitempty"`
-	MaxUsageEntries int            `json:"max_usage_entries,omitempty"`
-	LastHeartbeatAt *time.Time     `json:"last_heartbeat_at,omitempty"`
-	Error           string         `json:"error,omitempty"`
-	Settings        map[string]int `json:"settings,omitempty"`
+	ClockTheme      string            `json:"clock_theme,omitempty"`
+	OTA             *OTAStatus        `json:"ota,omitempty"`
+	Upgrade         *UpgradeOperation `json:"upgrade,omitempty"`
+	DeviceID        string            `json:"device_id"`
+	Port            string            `json:"port"`
+	Model           string            `json:"model,omitempty"`
+	Firmware        string            `json:"firmware,omitempty"`
+	State           string            `json:"state"`
+	MaxSessions     int               `json:"max_sessions,omitempty"`
+	MaxUsageEntries int               `json:"max_usage_entries,omitempty"`
+	LastHeartbeatAt *time.Time        `json:"last_heartbeat_at,omitempty"`
+	Error           string            `json:"error,omitempty"`
+	Settings        map[string]int    `json:"settings,omitempty"`
 }
 
 // deviceRecord stores device identity and observations, never a serial path.
 // A port belongs to a live connection or a temporary port pause.
 type deviceRecord struct {
+	ClockTheme      string
+	OTA             *OTAStatus
 	DeviceID        string
 	Model           string
 	Firmware        string
@@ -46,7 +51,7 @@ type deviceRecord struct {
 }
 
 func (r deviceRecord) status() Status {
-	return Status{DeviceID: r.DeviceID, Model: r.Model, Firmware: r.Firmware,
+	return Status{ClockTheme: r.ClockTheme, OTA: r.OTA, DeviceID: r.DeviceID, Model: r.Model, Firmware: r.Firmware,
 		State: r.State, MaxSessions: r.MaxSessions, MaxUsageEntries: r.MaxUsageEntries,
 		LastHeartbeatAt: r.LastHeartbeatAt, Error: r.Error, Settings: cloneSettings(r.Settings)}
 }
@@ -64,13 +69,16 @@ func (c *connection) remember() {
 	if other := m.byPort[c.port]; other != nil && other != c {
 		return
 	}
-	m.history[s.DeviceID] = deviceRecord{DeviceID: s.DeviceID, Model: s.Model, Firmware: s.Firmware,
+	m.history[s.DeviceID] = deviceRecord{ClockTheme: s.ClockTheme, OTA: s.OTA, DeviceID: s.DeviceID, Model: s.Model, Firmware: s.Firmware,
 		State: s.State, MaxSessions: s.MaxSessions, MaxUsageEntries: s.MaxUsageEntries,
 		LastHeartbeatAt: s.LastHeartbeatAt, Error: s.Error, Settings: cloneSettings(s.Settings)}
 }
 
 type job struct {
 	kind, setting string
+	text          string
+	firmware      *Firmware
+	upgrade       *upgradeTask
 	done          chan error
 	guard         func() error
 	value         int
@@ -100,7 +108,8 @@ type connection struct {
 	done             chan struct{}
 	clientMu         sync.Mutex
 	stopping         bool
-	closeErr         error // Published when done closes.
+	closeErr         error     // Published when done closes.
+	retryAfter       time.Time // Worker-owned quarantine after an ambiguous binary failure.
 }
 type SessionSource interface {
 	Snapshot() model.Status
@@ -113,6 +122,7 @@ type usageSource interface {
 
 type Manager struct {
 	mu            sync.Mutex
+	upgrades      map[string]*upgradeTask
 	logger        *slog.Logger
 	sessions      SessionSource
 	usage         usageSource
@@ -143,6 +153,7 @@ func New(sessions SessionSource, usage usageSource, logger *slog.Logger, ports [
 		return nil, err
 	}
 	m := &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]deviceRecord{}, sessionKeys: map[string]string{}, nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}
+	m.upgrades = make(map[string]*upgradeTask)
 	m.paused = make(map[string]*portPause)
 	m.wake = make(chan struct{}, 1)
 	m.discover, m.present, m.open = discoverPorts, presentPorts, openPort
@@ -171,14 +182,14 @@ func (m *Manager) List() []Status {
 			s = c.status
 		}
 		s.Settings = cloneSettings(s.Settings)
-		s = m.pausedStatus(s)
+		s = m.upgradeStatus(m.pausedStatus(s))
 		items = append(items, s)
 	}
 	for id, c := range m.byID {
 		if _, ok := m.history[id]; !ok {
 			s := c.status
 			s.Settings = cloneSettings(s.Settings)
-			s = m.pausedStatus(s)
+			s = m.upgradeStatus(m.pausedStatus(s))
 			items = append(items, s)
 		}
 	}
@@ -206,7 +217,7 @@ func (m *Manager) Queue(id string, j job) error {
 	if c == nil {
 		return ErrOffline
 	}
-	if m.paused[c.port] != nil {
+	if m.paused[c.port] != nil || m.upgradeActive(id) {
 		return ErrConflict
 	}
 	if c.jobPending {
@@ -214,6 +225,9 @@ func (m *Manager) Queue(id string, j job) error {
 	}
 	if c.status.State != "online" {
 		return ErrConflict
+	}
+	if j.kind == "clock_theme" && c.status.ClockTheme == "" {
+		return ErrUnsupported
 	}
 	select {
 	case c.jobs <- j:
@@ -535,6 +549,18 @@ func (c *connection) handleJob(j job) {
 		}
 	}
 	switch j.kind {
+	case "upgrade":
+		c.runUpgrade(j.firmware, j.upgrade)
+	case "clock_theme":
+		_, result = c.send("AT+CLOCKTHEME=" + j.text)
+		if result == nil {
+			result = c.queryClockTheme()
+		}
+		if result != nil {
+			c.setState("online", result.Error())
+		} else {
+			c.setState("online", "")
+		}
 	case "show_info":
 		_, err := c.send(fmt.Sprintf("AT+SHOWINFO=%d", j.value))
 		result = err
@@ -571,6 +597,11 @@ func (c *connection) initialize() error {
 	for setting, command := range map[string]string{"tft_brightness": "TFTBRIGHT", "led_brightness": "LEDBRIGHT", "rotation": "TFTROTATE"} {
 		if err := c.querySetting(setting, command); err != nil {
 			c.mgr.logger.Warn("device setting query failed", "device_id", c.status.DeviceID, "setting", setting, "error", err)
+		}
+	}
+	for _, query := range []func() error{c.queryClockTheme, c.queryOTA} {
+		if err := query(); err != nil && !optionalUnsupported(err) {
+			c.mgr.logger.Warn("device capability query failed", "device_id", c.status.DeviceID, "error", err)
 		}
 	}
 	c.lastPing = time.Now()

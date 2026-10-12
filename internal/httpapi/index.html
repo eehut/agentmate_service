@@ -481,8 +481,27 @@
       <label class="field">屏幕旋转<select name="value"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
       <button class="btn" type="submit">设置</button>
     </form>
+    <form data-setting="clock_theme" hidden>
+      <label class="field">时间待机页配色<select name="value"><option value="AMBER">暖琥珀</option><option value="WHITE">白色</option><option value="MINT">薄荷绿</option><option value="CODEX">Codex 紫色</option></select></label>
+      <button class="btn" type="submit">设置</button>
+    </form>
+    <p class="quiet" id="clock-theme-help"></p>
     <p class="quiet"><button class="btn" type="button" data-show-info="10">显示设备信息（10 秒）</button> <button class="btn" type="button" data-show-info="0">关闭设备信息</button></p>
     <p class="result" id="device-dialog-result" role="status" aria-live="polite"></p>
+  </dialog>
+  <dialog id="firmware-dialog" aria-labelledby="firmware-dialog-title">
+    <header>
+      <h2 id="firmware-dialog-title">固件升级</h2>
+      <button class="btn" type="button" id="firmware-dialog-close" aria-label="关闭固件升级窗">关闭</button>
+    </header>
+    <p id="firmware-dialog-device"></p>
+    <form id="firmware-form">
+      <label class="field">选择应用固件（.bin）<input id="firmware-file" type="file" accept=".bin" required></label>
+      <p class="quiet">仅支持 AgentMate ESP32-C3 应用镜像，不能使用完整烧录包。升级会暂停该设备同步并重启设备，请保持 USB 连接。</p>
+      <p class="quiet" id="firmware-selection"></p>
+      <button class="btn btn-primary" id="firmware-upload" type="submit" disabled>上传并升级</button>
+    </form>
+    <p class="result" id="firmware-result" role="status" aria-live="polite"></p>
   </dialog>
   <script>
     (() => {
@@ -559,14 +578,33 @@
         }
         byId("usage").replaceChildren(...(windows.length ? windows : [text("span", "", "暂无额度窗口数据")]));
       }
-      const deviceStates = { probing: "识别中", factory: "产测模式，请先切换为正常模式", online: "在线", degraded: "连接异常", offline: "设备未连接", conflict: "设备 ID 冲突", capacity_reached: "设备数量已满", ejecting: "正在释放串口", released: "已移除，可烧录" };
+      const deviceStates = { probing: "识别中", factory: "产测模式，请先切换为正常模式", online: "在线", degraded: "连接异常", offline: "设备未连接", conflict: "设备 ID 冲突", capacity_reached: "设备数量已满", ejecting: "正在释放串口", released: "已移除，可烧录", upgrading: "固件升级中" };
       const deviceDialog = byId("device-dialog");
       const deviceDialogResult = byId("device-dialog-result");
       let currentDevices = [];
       const deviceOperations = new Map();
       const deviceMessages = new Map();
+      // Keep file controls outside the device list, which polling rebuilds.
+      const firmwareDialog = byId("firmware-dialog");
+      const firmwareFile = byId("firmware-file");
+      let selectedFirmware = null;
+      let firmwareSelectionRevision = 0;
+      function updateFirmwareControls() {
+        if (!firmwareDialog.open) return;
+        const key = firmwareDialog.dataset.deviceId;
+        const device = currentDevices.find(item => (item.key || item.device_id) === key);
+        const busy = deviceOperations.has(key);
+        const ready = device?.state === "online" && device.ota;
+        const fits = selectedFirmware && selectedFirmware.image.byteLength <= (device?.ota?.max_image_size || 0);
+        firmwareFile.disabled = busy;
+        byId("firmware-upload").disabled = busy || !ready || !fits || !selectedFirmware || selectedFirmware.key !== key;
+        byId("firmware-upload").textContent = busy ? "正在上传…" : "上传并升级";
+        byId("firmware-dialog-device").textContent = `${device?.model || "AgentMate"} · ${key.slice(-8)} · ${deviceStates[device?.state] || "设备未连接"} · 当前固件 ${device?.firmware || "未知"}`;
+      }
+      const firmwarePhases = {queued:"等待升级",preparing:"正在准备备用槽",transferring:"正在传输",verifying:"正在校验镜像",committing:"正在提交",restarting:"等待设备重启与自检",succeeded:"升级成功",failed:"升级失败",cancelled:"已取消"};
       function renderDevices(devices) {
         currentDevices = devices;
+        updateFirmwareControls();
         const root = byId("devices");
         if (!devices.length) { root.replaceChildren(text("div", "empty", "设备未连接；正在扫描 USB 串口。")); byId("devices-sync").textContent = "未发现设备"; renderChrome(); return; }
         const cards = [];
@@ -602,6 +640,23 @@
             button.disabled = deviceOperations.has(key);
             actions.append(button);
           }
+          if (device.upgrade) {
+            const op = device.upgrade;
+            const percent = op.size ? Math.floor(op.received * 100 / op.size) : 0;
+            content.append(text("p", "quiet", `${firmwarePhases[op.phase] || op.phase} · ${op.target_version} · ${percent}%${op.error ? ` · ${op.error}` : ""}`));
+            if (device.state === "upgrading" && !["committing", "restarting"].includes(op.phase)) {
+              const cancel = text("button", "btn", "取消升级");
+              cancel.type = "button"; cancel.dataset.deviceId = key; cancel.dataset.deviceAction = "cancel-upgrade";
+              cancel.disabled = deviceOperations.has(key); actions.append(cancel);
+            }
+          }
+          if (device.state === "online" && device.ota) {
+            const button = text("button", "btn", "固件升级");
+            button.type = "button"; button.dataset.deviceId = key; button.dataset.firmwareSelect = "true";
+            button.disabled = deviceOperations.has(key); actions.append(button);
+          } else if (device.state === "online") {
+            content.append(text("p", "quiet", "串口升级不可用；需先烧录带 OTA 与回滚 bootloader 的基础固件。"));
+          }
           if (device.state === "released") content.append(text("p", "quiet", "串口已释放。烧录完成后可点击“重新连接”，或拔出再插入；服务重启后恢复自动连接。"));
           if (deviceMessages.has(key)) {
             const result = text("p", "result", deviceMessages.get(key));
@@ -622,6 +677,18 @@
         if (!button) return;
         const device = currentDevices.find(item => (item.key || item.device_id) === button.dataset.deviceId);
         if (!device || deviceOperations.has(button.dataset.deviceId)) return;
+        if (button.dataset.firmwareSelect) {
+          if (device.state !== "online" || !device.ota) return;
+          firmwareSelectionRevision++;
+          selectedFirmware = null;
+          firmwareFile.value = "";
+          byId("firmware-selection").textContent = "";
+          byId("firmware-result").textContent = "";
+          firmwareDialog.dataset.deviceId = button.dataset.deviceId;
+          firmwareDialog.showModal();
+          updateFirmwareControls();
+          return;
+        }
         const action = button.dataset.deviceAction;
         if (action) {
           const key = button.dataset.deviceId;
@@ -648,9 +715,75 @@
         byId("device-dialog-device").textContent = `${device.model || "AgentMate"} · ${device.device_id.slice(-8)}`;
         deviceDialogResult.textContent = "";
         for (const form of deviceDialog.querySelectorAll("form")) {
-          form.elements.value.value = String(device.settings?.[form.dataset.setting] ?? 0);
+          if (form.dataset.setting === "clock_theme") {
+            form.hidden = !device.clock_theme;
+            if (device.clock_theme) form.elements.value.value = device.clock_theme;
+          } else form.elements.value.value = String(device.settings?.[form.dataset.setting] ?? 0);
         }
+        byId("clock-theme-help").textContent = device.clock_theme ? "配色只影响待机时间与日期，保存后重启仍保留。" : "当前固件未提供待机页配色功能。";
         deviceDialog.showModal();
+      });
+      byId("firmware-dialog-close").addEventListener("click", () => firmwareDialog.close());
+      firmwareDialog.addEventListener("close", () => {
+        firmwareSelectionRevision++;
+        selectedFirmware = null;
+        firmwareFile.value = "";
+      });
+      firmwareFile.addEventListener("change", async () => {
+        const revision = ++firmwareSelectionRevision;
+        const key = firmwareDialog.dataset.deviceId;
+        const file = firmwareFile.files[0];
+        selectedFirmware = null;
+        byId("firmware-selection").textContent = "";
+        byId("firmware-result").textContent = "";
+        updateFirmwareControls();
+        if (!file) return;
+        const device = currentDevices.find(item => (item.key || item.device_id) === key);
+        if (!file.name.toLowerCase().endsWith(".bin") || file.size < 288 || file.size > Math.min(device?.ota?.max_image_size || 0, 4194304)) {
+          byId("firmware-result").textContent = "请选择大小符合设备容量的应用 .bin，不能使用完整烧录包。";
+          return;
+        }
+        byId("firmware-result").textContent = "正在读取固件…";
+        try {
+          const image = await file.arrayBuffer();
+          if (revision !== firmwareSelectionRevision || !firmwareDialog.open) return;
+          const bytes = new Uint8Array(image);
+          const field = start => new TextDecoder().decode(bytes.slice(start, start + 32)).split("\0")[0];
+          if (bytes[0] !== 0xe9 || new DataView(image).getUint16(12, true) !== 5 || new DataView(image).getUint32(32, true) !== 0xabcd5432 || field(80) !== "agentmate_esp32" || !/^\d+\.\d+$/.test(field(48)) || field(48).length >= 31) {
+            byId("firmware-result").textContent = "文件不是有效的 AgentMate ESP32-C3 应用镜像。";
+            return;
+          }
+          selectedFirmware = {key, image, target:`v${field(48)}`};
+          byId("firmware-selection").textContent = `${file.name} · 目标版本 ${selectedFirmware.target} · ${image.byteLength} 字节`;
+          byId("firmware-result").textContent = "已选择固件，点击“上传并升级”继续。允许同版本重刷及降级。";
+        } catch (error) {
+          if (revision === firmwareSelectionRevision && firmwareDialog.open) byId("firmware-result").textContent = `读取固件失败：${error.message}`;
+        } finally {
+          if (revision === firmwareSelectionRevision) updateFirmwareControls();
+        }
+      });
+      byId("firmware-form").addEventListener("submit", async event => {
+        event.preventDefault();
+        const firmware = selectedFirmware;
+        const key = firmwareDialog.dataset.deviceId;
+        const device = currentDevices.find(item => (item.key || item.device_id) === key);
+        if (!firmware || firmware.key !== key || deviceOperations.has(key)) return;
+        if (device?.state !== "online" || !device.ota || firmware.image.byteLength > device.ota.max_image_size) {
+          byId("firmware-result").textContent = "设备当前不可升级，请等待设备上线并确认容量。";
+          updateFirmwareControls(); return;
+        }
+        if (!confirm(`将设备 ${device.device_id.slice(-8)} 从 ${device.firmware || "未知版本"} 升级到 ${firmware.target}？允许同版本重刷及降级。升级会暂停该设备同步并重启设备，设置保留。请保持 USB 连接。`)) return;
+        deviceOperations.set(key, "upgrade"); deviceMessages.delete(key); renderDevices(currentDevices);
+        byId("firmware-result").textContent = "正在上传固件…";
+        try {
+          const response = await fetch(`${device.action_path || `/v1/devices/${device.device_id}`}/upgrade`, {method:"POST", headers:{"Content-Type":"application/octet-stream"}, body:firmware.image});
+          if (!response.ok) throw new Error((await response.text()).trim());
+          deviceMessages.set(key, "已提交固件升级；可在设备状态查看进度。");
+          if (firmwareDialog.open && firmwareDialog.dataset.deviceId === key) firmwareDialog.close();
+        } catch (error) {
+          deviceMessages.set(key, `升级请求失败：${error.message}`);
+          if (firmwareDialog.open && firmwareDialog.dataset.deviceId === key) byId("firmware-result").textContent = `上传失败：${error.message}，可重试。`;
+        } finally { deviceOperations.delete(key); renderDevices(currentDevices); await refreshDevices(); }
       });
       byId("device-dialog-close").addEventListener("click", () => deviceDialog.close());
       deviceDialog.addEventListener("click", async event => {
@@ -680,7 +813,7 @@
         button.disabled = true;
         deviceDialogResult.textContent = "正在提交…";
         try {
-          const body = {[form.dataset.setting]: Number(form.elements.value.value)};
+          const body = {[form.dataset.setting]: form.dataset.setting === "clock_theme" ? form.elements.value.value : Number(form.elements.value.value)};
           const response = await fetch(`${deviceDialog.dataset.actionPath}/settings`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
           if (!response.ok) throw new Error(await response.text());
           if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = "已提交，设备正在应用设置。";

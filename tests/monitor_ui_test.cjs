@@ -32,7 +32,7 @@ class Element {
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   closest(selector) { return this.matches(selector) ? this : this.parentElement?.closest(selector); }
   showModal() { this.open = true; }
-  close() { this.open = false; }
+  close() { this.open = false; for (const handler of this.listeners.close || []) handler({target:this}); }
   setCustomValidity(value) { this.validityMessage = value; }
   reportValidity() { return !this.validityMessage && !Object.values(this.elements || {}).some(x => x.validityMessage); }
   reset() { for (const el of Object.values(this.elements)) { el.value = ''; el.checked = false; } }
@@ -64,6 +64,10 @@ for (const setting of ['tft_brightness', 'led_brightness', 'rotation']) {
   const el = new Element('form'); el.dataset.setting = setting; el.elements = {value:new Element('input')};
   const button = new Element('button'); button.type = 'submit'; el.append(el.elements.value, button); byId('device-dialog').append(el);
 }
+// These controls belong to a persistent dialog, outside the polled device cards.
+byId('firmware-file').files = [];
+byId('firmware-form').append(byId('firmware-file'), byId('firmware-upload'));
+byId('firmware-dialog').append(byId('firmware-form'));
 const stamp = '2026-10-11T04:00:00Z';
 let sessions = [
   {provider:'codex',session_id:'same-id',host_label:'LOCAL',session_short_name:'S1',state:'working',project:'local',last_event_at:stamp,context_usage:{used_percent:0,used_tokens:0,window_tokens:100}},
@@ -71,16 +75,22 @@ let sessions = [
   {provider:'codex',session_id:'same-id',host_label:'HSVR',state:'task_success',cwd:'C:\\work\\remote',last_event_at:stamp},
   {provider:'custom',session_id:'idle',state:'ready',project:'idle',last_event_at:stamp}
 ];
-const device = {device_id:'a'.repeat(32),key:'device-key',action_path:'/v1/devices/'+'a'.repeat(32),state:'online',can_eject:true,firmware:'test',settings:{tft_brightness:60,led_brightness:40,rotation:90}};
+const device = {device_id:'a'.repeat(32),key:'device-key',action_path:'/v1/devices/'+'a'.repeat(32),state:'online',can_eject:true,model:'AGM-C3',firmware:'v2.1',ota:{max_image_size:1703936},settings:{tft_brightness:60,led_brightness:40,rotation:90}};
 let runtime = {settings:{session_timeout_minutes:5},config:{sources:[{id:'remote',name:'HSVR',url:'https://example.test:8766',enabled:true,fingerprint:'a'.repeat(64)}]},sources:[{id:'remote',name:'HSVR',url:'https://example.test:8766',enabled:true,state:'online'}],local:{providers:[{name:'Codex',detected:true,hooks_installed:true}]},clients:[],remote_enabled:true};
 const requests = [], intervals = [];
 let offline = false;
 let confirmation = false;
 let rejectHistory = false;
 let historyGate = null;
-const context = vm.createContext({document:{title:'',getElementById:byId,createElement:tag=>new Element(tag),createTextNode:value=>{const el = new Element('#text'); el.textContent=value; return el;},querySelector:selector=>selector === '.tabs' ? tabs : null,querySelectorAll:selector=>selector === '.tabs button' ? tabs.children : []},navigator:{clipboard:{writeText:async()=>{}}},confirm:()=>confirmation,setInterval:fn=>intervals.push(fn),fetch:async(url, options={})=>{
+let rejectFirmware = false, uploadGate = null;
+const context = vm.createContext({TextDecoder,document:{title:'',getElementById:byId,createElement:tag=>new Element(tag),createTextNode:value=>{const el = new Element('#text'); el.textContent=value; return el;},querySelector:selector=>selector === '.tabs' ? tabs : null,querySelectorAll:selector=>selector === '.tabs button' ? tabs.children : []},navigator:{clipboard:{writeText:async()=>{}}},confirm:()=>confirmation,setInterval:fn=>intervals.push(fn),fetch:async(url, options={})=>{
   requests.push({url,options});
   if (offline) throw new Error('offline');
+  if (url.endsWith('/upgrade') && url.includes('/devices/')) {
+    if (uploadGate) await uploadGate;
+    if (rejectFirmware) return {ok:false,status:409,text:async()=> 'device not ready'};
+    return {ok:true,status:202,json:async()=>({phase:'queued'})};
+  }
   let body = {};
   if (url === '/v1/sessions' && options.method === 'DELETE') {
     if (historyGate) await historyGate;
@@ -163,6 +173,79 @@ const switchView = async view => { await tabs.fire('click',tabs.children.find(x=
   const deviceRequest = requests.find(x=>x.url.endsWith('/settings') && x.url.includes('/devices/'));
   assert.deepEqual(JSON.parse(deviceRequest.options.body),{tft_brightness:80});
   assert.equal(deviceRequest.options.method,'PATCH');
+  await byId('device-dialog').close();
+  const uploadRequests = () => requests.filter(x => x.url.endsWith('/upgrade') && x.url.includes('/devices/'));
+  const openFirmware = async () => {
+    const button = byId('devices').querySelectorAll('button').find(x=>x.dataset.firmwareSelect);
+    assert.ok(button, 'online OTA device offers firmware upgrade');
+    await byId('devices').fire('click',button);
+  };
+  await openFirmware();
+  assert.equal(byId('firmware-dialog').open,true);
+  assert.equal(byId('firmware-upload').disabled,true,'wait for a validated file');
+  const firmwareInput = byId('firmware-file');
+  const image = new Uint8Array(1300), view = new DataView(image.buffer);
+  image[0]=0xe9; view.setUint16(12,5,true); view.setUint32(32,0xabcd5432,true);
+  image.set(Buffer.from('2.2'),48); image.set(Buffer.from('agentmate_esp32'),80);
+  let finishRead;
+  firmwareInput.files=[{name:'firmware.bin',size:image.length,arrayBuffer:()=>new Promise(resolve=>{finishRead=resolve;})}];
+  firmwareInput.value=String.raw`C:\fakepath\firmware.bin`;
+  const originalFile=firmwareInput.files[0];
+  const reading=firmwareInput.fire('change');
+  for(let i=0;i<4;i++) await intervals[1]();
+  assert.equal(byId('firmware-file'),firmwareInput,'polling keeps the chooser mounted');
+  assert.equal(firmwareInput.files[0],originalFile,'polling preserves selected file while reading');
+  assert.equal(byId('firmware-dialog').open,true,'polling does not close the upgrade dialog');
+  finishRead(image.buffer);await reading;
+  const selectionText=byId('firmware-selection').textContent;
+  assert.match(selectionText,/firmware.bin.*v2.2/);
+  assert.equal(byId('firmware-upload').disabled,false,'enable upload after validation');
+  for(let i=0;i<4;i++) await intervals[1]();
+  assert.equal(byId('firmware-selection').textContent,selectionText,'polling preserves file metadata');
+  assert.equal(byId('firmware-upload').disabled,false);
+  assert.equal(uploadRequests().length,0,'selection alone must not flash firmware');
+  await byId('firmware-form').fire('submit');
+  assert.equal(uploadRequests().length,0,'cancelled confirmation keeps selected firmware');
+  assert.equal(byId('firmware-dialog').open,true);
+  device.state='offline'; await intervals[1]();
+  assert.equal(byId('firmware-upload').disabled,true,'disable upload if the device disconnects');
+  await byId('firmware-form').fire('submit');
+  assert.equal(uploadRequests().length,0,'offline device must not receive an upload');
+  device.state='online'; await intervals[1]();
+  assert.equal(byId('firmware-upload').disabled,false,'reconnection retains the file and restores upload');
+  confirmation=true; rejectFirmware=true;
+  await byId('firmware-form').fire('submit');
+  assert.equal(byId('firmware-dialog').open,true,'failed upload can be retried');
+  assert.equal(byId('firmware-selection').textContent,selectionText);
+  assert.equal(byId('firmware-upload').disabled,false);
+  assert.match(byId('firmware-result').textContent,/可重试/);
+  rejectFirmware=false;
+  let finishUpload;uploadGate=new Promise(resolve=>{finishUpload=resolve;});
+  const sending=byId('firmware-form').fire('submit');
+  assert.equal(byId('firmware-upload').disabled,true);
+  assert.equal(firmwareInput.disabled,true,'lock file selection while uploading');
+  await intervals[1]();
+  const sentCount=uploadRequests().length;
+  await byId('firmware-form').fire('submit');
+  assert.equal(uploadRequests().length,sentCount,'prevent duplicate uploads during polling');
+  finishUpload();await sending;uploadGate=null;
+  assert.equal(byId('firmware-dialog').open,false);
+  const uploaded=uploadRequests().at(-1);
+  assert.equal(uploaded.options.method,'POST');
+  assert.equal(uploaded.options.headers['Content-Type'],'application/octet-stream');
+  assert.equal(uploaded.options.body,image.buffer,'send the selected image unchanged');
+  // Closing or switching files before an asynchronous read completes invalidates it.
+  await openFirmware();
+  firmwareInput.files=[originalFile];const abandoned=firmwareInput.fire('change');
+  await byId('firmware-dialog-close').fire('click');
+  await openFirmware();finishRead(image.buffer);await abandoned;
+  assert.equal(byId('firmware-upload').disabled,true,'stale file read cannot enable another selection');
+  firmwareInput.files=[{name:'invalid.bin',size:1300,arrayBuffer:async()=>new ArrayBuffer(1300)}];
+  await firmwareInput.fire('change');
+  assert.equal(byId('firmware-upload').disabled,true,'invalid application remains disabled');
+  assert.match(byId('firmware-result').textContent,/不是有效/);
+  await byId('firmware-dialog-close').fire('click');
+  confirmation=false;
   await switchView('sessions');
   assert.equal(byId('clear-ended').hidden,true,'finished tasks are not ended sessions');
   sessions.push(

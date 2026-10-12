@@ -114,7 +114,7 @@ Windows 安装使用 `.\install.cmd`，同样支持本地 hooks 和 COM 口设�
 
 ## ESP32 设备
 
-Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/cu.*` 或 Linux `/dev/ttyUSB*` 端口（Windows 发现 `COM*`），并通过 AgentMate `HELLO` 确认协议。也可用 `-device-ports /dev/cu.usbserialXXXX` 指定端口；多个端口用逗号分隔。macOS 自动读取 USB 厂商 ID 需要启用 cgo 构建；不含 cgo 的 macOS 构建需指定端口。正常模式设备接入后直接校时并同步会话和用量，无需配对。新烧录设备若处于产测模式，面板会提示先完成产测并通过 `AT+MODE=NORMAL` 切换模式。面板还提供 TFT 亮度、灯环亮度、旋转角度设置，以及临时显示／关闭设备信息页。
+Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/cu.*` 或 Linux `/dev/ttyUSB*` 端口（Windows 发现 `COM*`），并通过 AgentMate `HELLO` 确认协议。也可用 `-device-ports /dev/cu.usbserialXXXX` 指定端口；多个端口用逗号分隔。macOS 自动读取 USB 厂商 ID 需要启用 cgo 构建；不含 cgo 的 macOS 构建需指定端口。正常模式设备接入后直接校时并同步会话和用量，无需配对。新烧录设备若处于产测模式，面板会提示先完成产测并通过 `AT+MODE=NORMAL` 切换模式。面板还提供 TFT 亮度、灯环亮度、旋转角度、时间待机页配色设置，以及临时显示／关闭设备信息页。支持 OTA 的设备可在面板选择本地应用 `.bin` 通过串口升级，查看进度并在提交前取消；服务校验镜像并在设备重启自检后确认运行版本。旧设备需先烧录支持 OTA 与回滚 bootloader 的基础固件，接口和限制见 [设备协议](docs/device_ui_protocol.md#时间待机页配色与本地串口升级)。
 
 发现流程先检查串口是否存在，再通过 `HELLO` 验证设备协议，最后按设备 ID 更新内存中的历史记录。历史记录不保存串口；不同设备可先后使用同一端口，同一设备也可更换端口。握手确认身份前，历史设备保持离线，不会因曾使用过该端口而显示“识别中”；离线历史记录的 `port` 为空。
 

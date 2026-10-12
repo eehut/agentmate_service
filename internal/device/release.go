@@ -77,6 +77,10 @@ func (m *Manager) pausedPort(id string) (string, *portPause) {
 // serial descriptor is closed and the worker can no longer write to it.
 func (m *Manager) Eject(ctx context.Context, id string) error {
 	m.mu.Lock()
+	if m.upgradeActive(id) {
+		m.mu.Unlock()
+		return ErrConflict
+	}
 	port, p := m.pausedPort(id)
 	if p == nil {
 		c := m.byID[id]
@@ -117,6 +121,10 @@ func (m *Manager) Eject(ctx context.Context, id string) error {
 
 func (m *Manager) Reconnect(id string) error {
 	m.mu.Lock()
+	if m.upgradeActive(id) {
+		m.mu.Unlock()
+		return ErrConflict
+	}
 	_, known := m.history[id]
 	if !known && m.byID[id] == nil {
 		m.mu.Unlock()
@@ -135,6 +143,9 @@ func (m *Manager) Reconnect(id string) error {
 		delete(m.paused, port)
 		delete(m.attempts, port)
 		delete(m.nextAttempt, port)
+		if p.worker != nil && time.Now().Before(p.worker.retryAfter) {
+			m.nextAttempt[port] = p.worker.retryAfter
+		}
 		m.logger.Info("serial port pause cleared", "device_id", id, "port", port, "reason", "user_request")
 	}
 	m.mu.Unlock()
@@ -250,6 +261,12 @@ func (c *connection) finish() {
 	for {
 		select {
 		case j := <-c.jobs:
+			if j.upgrade != nil {
+				j.upgrade.cancel()
+				j.upgrade.operation.Phase = "cancelled"
+				j.upgrade.operation.Error = "device disconnected before upgrade started"
+				j.upgrade.operation.UpdatedAt = time.Now()
+			}
 			if j.done != nil {
 				j.done <- ErrOffline
 				close(j.done)
@@ -268,6 +285,10 @@ drained:
 		}
 		backoff = time.Duration(1<<shift) * time.Second
 		m.nextAttempt[c.port] = time.Now().Add(backoff)
+		if m.nextAttempt[c.port].Before(c.retryAfter) {
+			m.nextAttempt[c.port] = c.retryAfter
+			backoff = time.Until(c.retryAfter)
+		}
 	}
 	id, previous := c.status.DeviceID, c.status.State
 	if m.byID[id] == c {

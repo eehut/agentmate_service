@@ -135,7 +135,7 @@ func (s *Server) deviceList(w http.ResponseWriter, r *http.Request) {
 	items := []DeviceView{}
 	if s.devices != nil {
 		for _, d := range s.devices.List() {
-			items = append(items, DeviceView{Status: d, ConnectionType: "local", CanConfigure: d.State == "online", CanEject: d.Port != "" && d.State != "released" && d.State != "offline", CanReconnect: d.State == "released", ActionPath: "/v1/devices/" + d.DeviceID, Key: d.DeviceID})
+			items = append(items, DeviceView{Status: d, ConnectionType: "local", CanConfigure: d.State == "online", CanEject: d.Port != "" && d.State != "released" && d.State != "offline" && d.State != "upgrading", CanReconnect: d.State == "released", ActionPath: "/v1/devices/" + d.DeviceID, Key: d.DeviceID})
 		}
 	}
 	writeJSON(w, 200, items)
@@ -185,6 +185,9 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 	id := parts[0]
 	var err error
 	switch {
+	case len(parts) == 2 && (parts[1] == "upgrade" || parts[1] == "cancel-upgrade"):
+		s.deviceUpgrade(w, r, id, parts[1] == "cancel-upgrade")
+		return
 	case len(parts) == 2 && (parts[1] == "eject" || parts[1] == "reconnect"):
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
@@ -221,7 +224,7 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	case len(parts) == 2 && parts[1] == "settings" && r.Method == http.MethodPatch:
-		var input map[string]int
+		var input map[string]json.RawMessage
 		if decodeDeviceJSON(w, r, &input) != nil {
 			return
 		}
@@ -229,7 +232,26 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "exactly one setting required", 400)
 			return
 		}
-		for setting, value := range input {
+		for setting, raw := range input {
+			if setting == "clock_theme" {
+				var theme string
+				if json.Unmarshal(raw, &theme) != nil || !device.ValidClockTheme(theme) {
+					http.Error(w, "invalid clock theme", 400)
+					return
+				}
+				controller, ok := s.devices.(interface{ SetClockTheme(string, string) error })
+				if !ok {
+					http.Error(w, "clock theme unavailable", 422)
+					return
+				}
+				err = controller.SetClockTheme(id, theme)
+				continue
+			}
+			var value int
+			if string(raw) == "null" || json.Unmarshal(raw, &value) != nil {
+				http.Error(w, "integer setting required", 400)
+				return
+			}
 			if setting != "tft_brightness" && setting != "led_brightness" && setting != "rotation" {
 				http.Error(w, "unknown setting", 400)
 				return
@@ -265,6 +287,10 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 		err = s.devices.ShowInfo(id, seconds)
 	default:
 		http.NotFound(w, r)
+		return
+	}
+	if errors.Is(err, device.ErrUnsupported) {
+		http.Error(w, err.Error(), 422)
 		return
 	}
 	if errors.Is(err, device.ErrOffline) {
