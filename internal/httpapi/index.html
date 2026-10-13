@@ -601,7 +601,7 @@
         byId("firmware-upload").textContent = busy ? "正在上传…" : "上传并升级";
         byId("firmware-dialog-device").textContent = `${device?.model || "AgentMate"} · ${key.slice(-8)} · ${deviceStates[device?.state] || "设备未连接"} · 当前固件 ${device?.firmware || "未知"}`;
       }
-      const firmwarePhases = {queued:"等待升级",preparing:"正在准备备用槽",transferring:"正在传输",verifying:"正在校验镜像",committing:"正在提交",restarting:"等待设备重启与自检",succeeded:"升级成功",failed:"升级失败",cancelled:"已取消"};
+      const firmwarePhases = {checking_release:"正在确认发布版本",downloading:"正在下载固件",verifying_download:"正在校验下载",queued:"等待升级",preparing:"正在准备备用槽",transferring:"正在传输",verifying:"正在校验镜像",committing:"正在提交",restarting:"等待设备重启与自检",succeeded:"升级成功",failed:"升级失败",cancelled:"已取消"};
       function renderDevices(devices) {
         currentDevices = devices;
         updateFirmwareControls();
@@ -640,6 +640,26 @@
             button.disabled = deviceOperations.has(key);
             actions.append(button);
           }
+          const update = device.firmware_update;
+          if (update?.can_check) {
+            const check = text("button", "btn", update.checking || deviceOperations.get(key) === "check-firmware" ? "正在检查…" : "检查固件更新");
+            check.type = "button"; check.dataset.deviceId = key; check.dataset.deviceAction = "check-firmware";
+            check.disabled = update.checking || deviceOperations.has(key) || device.state === "upgrading"; actions.append(check);
+          }
+          if (update?.checked_at) {
+            let summary = update.check_error ? `检查失败：${update.check_error}` : update.no_release ? "暂无已发布固件" : update.latest ? `最新发布 ${update.latest.version}${update.available ? " · 有新固件" : " · 当前版本已是最新或高于发布版"}` : "暂无可用固件";
+            content.append(text("p", "quiet", `${summary} · 检查于 ${relativeText(update.checked_at)}`));
+            if (update.latest?.notes_url) {
+              const notes = text("a", "quiet", "固件发布说明"); notes.href = update.latest.notes_url;
+              notes.target = "_blank"; notes.rel = "noopener noreferrer"; content.append(notes);
+            }
+            if (update.available && update.unsupported_reason) content.append(text("p", "quiet", `在线升级不可用：${update.unsupported_reason}`));
+          }
+          if (update?.can_upgrade) {
+            const upgrade = text("button", "btn btn-primary", `下载并升级到 ${update.latest.version}`);
+            upgrade.type = "button"; upgrade.dataset.deviceId = key; upgrade.dataset.deviceAction = "online-upgrade";
+            upgrade.disabled = deviceOperations.has(key); actions.append(upgrade);
+          }
           if (device.upgrade) {
             const op = device.upgrade;
             const percent = op.size ? Math.floor(op.received * 100 / op.size) : 0;
@@ -651,7 +671,7 @@
             }
           }
           if (device.state === "online" && device.ota) {
-            const button = text("button", "btn", "固件升级");
+            const button = text("button", "btn", "本地文件升级");
             button.type = "button"; button.dataset.deviceId = key; button.dataset.firmwareSelect = "true";
             button.disabled = deviceOperations.has(key); actions.append(button);
           } else if (device.state === "online") {
@@ -690,6 +710,28 @@
           return;
         }
         const action = button.dataset.deviceAction;
+        if (action === "check-firmware" || action === "online-upgrade") {
+          const key = button.dataset.deviceId;
+          const update = device.firmware_update;
+          if (action === "online-upgrade") {
+            if (!update?.can_upgrade || !update.latest) return;
+            if (!confirm(`下载并将设备 ${device.device_id.slice(-8)} 从 ${device.firmware} 升级到 ${update.latest.version}？服务会校验固件并通过串口升级，设备将重启。请保持 USB 连接。`)) return;
+          }
+          deviceOperations.set(key, action); deviceMessages.delete(key); renderDevices(currentDevices);
+          const suffix = action === "check-firmware" ? "check" : "upgrade";
+          const body = action === "check-firmware" ? {} : {target_version:update.latest.version};
+          try {
+            const response = await fetch(`${device.action_path || `/v1/devices/${device.device_id}`}/update/${suffix}`, {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+            if (!response.ok) {
+              let detail = (await response.text()).trim();
+              try { detail = JSON.parse(detail).check_error || detail; } catch (_) {}
+              throw new Error(detail);
+            }
+            if (action === "online-upgrade") deviceMessages.set(key, "已开始下载并升级，可在设备状态查看进度或取消。");
+          } catch (error) { deviceMessages.set(key, `${action === "check-firmware" ? "检查" : "升级请求"}失败：${error.message}`); }
+          finally { deviceOperations.delete(key); renderDevices(currentDevices); await refreshDevices(); }
+          return;
+        }
         if (action) {
           const key = button.dataset.deviceId;
           deviceOperations.set(key, action);

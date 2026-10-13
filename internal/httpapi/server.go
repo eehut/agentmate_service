@@ -174,17 +174,27 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if !s.requireWrite(w, r) {
-		return
-	}
 	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/devices/"), "/")
 	if len(parts) < 2 || len(parts) > 3 || len(parts[0]) != 32 {
 		http.NotFound(w, r)
 		return
 	}
 	id := parts[0]
+	if len(parts) == 2 && parts[1] == "update" && r.Method == http.MethodGet {
+		s.deviceFirmwareUpdate(w, r, id, "")
+		return
+	}
+	if !s.requireWrite(w, r) {
+		return
+	}
 	var err error
 	switch {
+	case len(parts) == 2 && parts[1] == "update":
+		s.deviceFirmwareUpdate(w, r, id, "")
+		return
+	case len(parts) == 3 && parts[1] == "update" && (parts[2] == "check" || parts[2] == "upgrade"):
+		s.deviceFirmwareUpdate(w, r, id, parts[2])
+		return
 	case len(parts) == 2 && (parts[1] == "upgrade" || parts[1] == "cancel-upgrade"):
 		s.deviceUpgrade(w, r, id, parts[1] == "cancel-upgrade")
 		return

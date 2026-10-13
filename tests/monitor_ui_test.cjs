@@ -75,17 +75,30 @@ let sessions = [
   {provider:'codex',session_id:'same-id',host_label:'HSVR',state:'task_success',cwd:'C:\\work\\remote',last_event_at:stamp},
   {provider:'custom',session_id:'idle',state:'ready',project:'idle',last_event_at:stamp}
 ];
-const device = {device_id:'a'.repeat(32),key:'device-key',action_path:'/v1/devices/'+'a'.repeat(32),state:'online',can_eject:true,model:'AGM-C3',firmware:'v2.1',ota:{max_image_size:1703936},settings:{tft_brightness:60,led_brightness:40,rotation:90}};
+const device = {device_id:'a'.repeat(32),key:'device-key',action_path:'/v1/devices/'+'a'.repeat(32),state:'online',can_eject:true,model:'AGM-C3',firmware:'v2.1',ota:{max_image_size:1703936},firmware_update:{model:'AGM-C3',current_version:'v2.1',can_check:true,can_upgrade:false,available:false},settings:{tft_brightness:60,led_brightness:40,rotation:90}};
 let runtime = {settings:{session_timeout_minutes:5},config:{sources:[{id:'remote',name:'HSVR',url:'https://example.test:8766',enabled:true,fingerprint:'a'.repeat(64)}]},sources:[{id:'remote',name:'HSVR',url:'https://example.test:8766',enabled:true,state:'online'}],local:{providers:[{name:'Codex',detected:true,hooks_installed:true}]},clients:[],remote_enabled:true};
 const requests = [], intervals = [];
 let offline = false;
 let confirmation = false;
 let rejectHistory = false;
 let historyGate = null;
-let rejectFirmware = false, uploadGate = null;
+let rejectFirmware = false, uploadGate = null, checkGate = null, onlineFailure = false, releaseMissing = false;
 const context = vm.createContext({TextDecoder,document:{title:'',getElementById:byId,createElement:tag=>new Element(tag),createTextNode:value=>{const el = new Element('#text'); el.textContent=value; return el;},querySelector:selector=>selector === '.tabs' ? tabs : null,querySelectorAll:selector=>selector === '.tabs button' ? tabs.children : []},navigator:{clipboard:{writeText:async()=>{}}},confirm:()=>confirmation,setInterval:fn=>intervals.push(fn),fetch:async(url, options={})=>{
   requests.push({url,options});
   if (offline) throw new Error('offline');
+  if (url.endsWith('/update/check')) {
+    device.firmware_update.checking=true;
+    if (checkGate) await checkGate;
+    device.firmware_update={model:'AGM-C3',current_version:device.firmware,can_check:true,checking:false,checked_at:stamp,no_release:releaseMissing,available:!releaseMissing,can_upgrade:!releaseMissing,latest:releaseMissing ? null : {version:'v2.2',size:1300,notes_url:'https://git.eehut.com/notes'}};
+    return {ok:true,status:200,json:async()=>device.firmware_update};
+  }
+  if (url.endsWith('/update/upgrade')) {
+    if (onlineFailure) return {ok:false,status:409,text:async()=> 'firmware release changed; check again'};
+    device.state='upgrading';device.firmware_update.can_upgrade=false;
+    device.upgrade={target_version:'v2.2',phase:'downloading',received:650,size:1300};
+    return {ok:true,status:202,json:async()=>device.upgrade};
+  }
+  if (url.endsWith('/cancel-upgrade')) {device.state='online';device.upgrade={...device.upgrade,phase:'cancelled'};device.firmware_update.can_upgrade=true;}
   if (url.endsWith('/upgrade') && url.includes('/devices/')) {
     if (uploadGate) await uploadGate;
     if (rejectFirmware) return {ok:false,status:409,text:async()=> 'device not ready'};
@@ -245,6 +258,38 @@ const switchView = async view => { await tabs.fire('click',tabs.children.find(x=
   assert.equal(byId('firmware-upload').disabled,true,'invalid application remains disabled');
   assert.match(byId('firmware-result').textContent,/不是有效/);
   await byId('firmware-dialog-close').fire('click');
+  confirmation=false;
+  const firmwareChecks=()=>requests.filter(x=>x.url.endsWith('/update/check'));
+  const onlineUpgrades=()=>requests.filter(x=>x.url.endsWith('/update/upgrade'));
+  const deviceAction=action=>byId('devices').querySelectorAll('button').find(x=>x.dataset.deviceAction===action);
+  assert.equal(firmwareChecks().length,0,'polling must not contact the firmware release server');
+  let finishCheck;checkGate=new Promise(resolve=>{finishCheck=resolve;});
+  const checking=byId('devices').fire('click',deviceAction('check-firmware'));
+  await intervals[1]();
+  assert.equal(deviceAction('check-firmware').disabled,true,'lock checks across polling');
+  await byId('devices').fire('click',deviceAction('check-firmware'));
+  assert.equal(firmwareChecks().length,1,'ignore duplicate check clicks');
+  finishCheck();await checking;checkGate=null;
+  assert.match(byId('devices').textContent,/最新发布 v2.2/);
+  assert.ok(deviceAction('online-upgrade'),'offer a checked newer firmware');
+  assert.deepEqual(JSON.parse(firmwareChecks()[0].options.body),{});
+  await byId('devices').fire('click',deviceAction('online-upgrade'));
+  assert.equal(onlineUpgrades().length,0,'cancelled confirmation must not download or flash');
+  confirmation=true;onlineFailure=true;
+  await byId('devices').fire('click',deviceAction('online-upgrade'));
+  assert.match(byId('devices').textContent,/release changed/);
+  onlineFailure=false;
+  await byId('devices').fire('click',deviceAction('online-upgrade'));
+  assert.deepEqual(JSON.parse(onlineUpgrades().at(-1).options.body),{target_version:'v2.2'});
+  assert.match(byId('devices').textContent,/正在下载固件.*50%/);
+  assert.ok(deviceAction('cancel-upgrade'),'download can be cancelled before serial commit');
+  assert.equal(deviceAction('check-firmware').disabled,true,'no new check while an upgrade is active');
+  await byId('devices').fire('click',deviceAction('cancel-upgrade'));
+  assert.match(byId('devices').textContent,/已取消/);
+  releaseMissing=true;
+  await byId('devices').fire('click',deviceAction('check-firmware'));
+  assert.match(byId('devices').textContent,/暂无已发布固件/);
+  assert.equal(deviceAction('online-upgrade'),undefined);
   confirmation=false;
   await switchView('sessions');
   assert.equal(byId('clear-ended').hidden,true,'finished tasks are not ended sessions');

@@ -1,6 +1,7 @@
 package device
 
 import (
+	"agentmate/internal/firmware"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -14,7 +15,7 @@ import (
 )
 
 // Uploads are bounded before parsing; the actual limit is queried from the device.
-const MaxFirmwareBytes = 4 * 1024 * 1024
+const MaxFirmwareBytes = firmware.MaxImageBytes
 
 var ErrUnsupported = errors.New("device feature unsupported")
 var firmwareVersion = regexp.MustCompile(`^v[0-9]+\.[0-9]+$`)
@@ -131,6 +132,8 @@ func (m *Manager) upgradeActive(id string) bool {
 }
 
 func (m *Manager) upgradeStatus(s Status) Status {
+	view := m.firmwareView(s)
+	s.FirmwareUpdate = &view
 	if s.OTA != nil {
 		copy := *s.OTA
 		s.OTA = &copy

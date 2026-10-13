@@ -14,24 +14,26 @@ import (
 
 	"agentmate/internal/adapter"
 	"agentmate/internal/codexusage"
+	"agentmate/internal/firmware"
 	"agentmate/internal/model"
 	"agentmate/internal/service"
 )
 
 type Status struct {
-	ClockTheme      string            `json:"clock_theme,omitempty"`
-	OTA             *OTAStatus        `json:"ota,omitempty"`
-	Upgrade         *UpgradeOperation `json:"upgrade,omitempty"`
-	DeviceID        string            `json:"device_id"`
-	Port            string            `json:"port"`
-	Model           string            `json:"model,omitempty"`
-	Firmware        string            `json:"firmware,omitempty"`
-	State           string            `json:"state"`
-	MaxSessions     int               `json:"max_sessions,omitempty"`
-	MaxUsageEntries int               `json:"max_usage_entries,omitempty"`
-	LastHeartbeatAt *time.Time        `json:"last_heartbeat_at,omitempty"`
-	Error           string            `json:"error,omitempty"`
-	Settings        map[string]int    `json:"settings,omitempty"`
+	FirmwareUpdate  *FirmwareUpdateView `json:"firmware_update,omitempty"`
+	ClockTheme      string              `json:"clock_theme,omitempty"`
+	OTA             *OTAStatus          `json:"ota,omitempty"`
+	Upgrade         *UpgradeOperation   `json:"upgrade,omitempty"`
+	DeviceID        string              `json:"device_id"`
+	Port            string              `json:"port"`
+	Model           string              `json:"model,omitempty"`
+	Firmware        string              `json:"firmware,omitempty"`
+	State           string              `json:"state"`
+	MaxSessions     int                 `json:"max_sessions,omitempty"`
+	MaxUsageEntries int                 `json:"max_usage_entries,omitempty"`
+	LastHeartbeatAt *time.Time          `json:"last_heartbeat_at,omitempty"`
+	Error           string              `json:"error,omitempty"`
+	Settings        map[string]int      `json:"settings,omitempty"`
 }
 
 // deviceRecord stores device identity and observations, never a serial path.
@@ -121,30 +123,34 @@ type usageSource interface {
 }
 
 type Manager struct {
-	mu            sync.Mutex
-	upgrades      map[string]*upgradeTask
-	logger        *slog.Logger
-	sessions      SessionSource
-	usage         usageSource
-	epoch         string
-	ports         []string
-	byPort        map[string]*connection
-	byID          map[string]*connection
-	history       map[string]deviceRecord
-	sessionKeys   map[string]string
-	nextKey       uint64
-	changes       <-chan service.Change
-	cancelChanges func()
-	nextAttempt   map[string]time.Time
-	attempts      map[string]int
-	syncIDs       map[string]uint64
-	usageIDs      map[string]uint64
-	location      func() *time.Location
-	paused        map[string]*portPause
-	wake          chan struct{}
-	discover      func([]string) ([]string, error)
-	present       func([]string) ([]string, error)
-	open          func(string, *slog.Logger) (*atClient, error)
+	mu               sync.Mutex
+	firmwareReleases firmware.Releases
+	firmwareChecks   map[string]*firmwareCheck
+	downloads        sync.WaitGroup
+	closing          bool
+	upgrades         map[string]*upgradeTask
+	logger           *slog.Logger
+	sessions         SessionSource
+	usage            usageSource
+	epoch            string
+	ports            []string
+	byPort           map[string]*connection
+	byID             map[string]*connection
+	history          map[string]deviceRecord
+	sessionKeys      map[string]string
+	nextKey          uint64
+	changes          <-chan service.Change
+	cancelChanges    func()
+	nextAttempt      map[string]time.Time
+	attempts         map[string]int
+	syncIDs          map[string]uint64
+	usageIDs         map[string]uint64
+	location         func() *time.Location
+	paused           map[string]*portPause
+	wake             chan struct{}
+	discover         func([]string) ([]string, error)
+	present          func([]string) ([]string, error)
+	open             func(string, *slog.Logger) (*atClient, error)
 }
 
 func New(sessions SessionSource, usage usageSource, logger *slog.Logger, ports []string) (*Manager, error) {
@@ -153,6 +159,8 @@ func New(sessions SessionSource, usage usageSource, logger *slog.Logger, ports [
 		return nil, err
 	}
 	m := &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]deviceRecord{}, sessionKeys: map[string]string{}, nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}
+	m.firmwareReleases = firmware.NewRepositoryClient()
+	m.firmwareChecks = make(map[string]*firmwareCheck)
 	m.upgrades = make(map[string]*upgradeTask)
 	m.paused = make(map[string]*portPause)
 	m.wake = make(chan struct{}, 1)
@@ -276,6 +284,7 @@ func (m *Manager) Run(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			m.mu.Lock()
+			m.closing = true
 			connections := make([]*connection, 0, len(m.byPort))
 			for _, c := range m.byPort {
 				connections = append(connections, c)
@@ -287,6 +296,7 @@ func (m *Manager) Run(ctx context.Context) {
 			for _, c := range connections {
 				<-c.done
 			}
+			m.downloads.Wait()
 			return
 		case <-ticker.C:
 			m.scan(ctx)
