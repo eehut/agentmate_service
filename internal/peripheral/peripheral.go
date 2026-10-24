@@ -28,11 +28,13 @@ type Device struct {
 }
 
 type Snapshot struct {
-	Devices   []Device   `json:"devices"`
-	UpdatedAt *time.Time `json:"updated_at,omitempty"`
-	Stale     bool       `json:"stale"`
-	Error     string     `json:"error,omitempty"`
-	Interval  int        `json:"poll_interval_seconds"`
+	SelectedIDs         []string   `json:"selected_ids"`
+	DisplayConfigurable bool       `json:"display_configurable"`
+	Devices             []Device   `json:"devices"`
+	UpdatedAt           *time.Time `json:"updated_at,omitempty"`
+	Stale               bool       `json:"stale"`
+	Error               string     `json:"error,omitempty"`
+	Interval            int        `json:"poll_interval_seconds"`
 }
 
 type scanner interface {
@@ -40,10 +42,12 @@ type scanner interface {
 }
 
 type Collector struct {
-	mu      sync.RWMutex
-	state   Snapshot
-	scanner scanner
-	logger  *slog.Logger
+	displayPath string
+	display     []displayEntry
+	mu          sync.RWMutex
+	state       Snapshot
+	scanner     scanner
+	logger      *slog.Logger
 }
 
 func New(logger *slog.Logger) *Collector {
@@ -78,6 +82,21 @@ func (c *Collector) Snapshot() Snapshot {
 	if s.UpdatedAt != nil {
 		v := *s.UpdatedAt
 		s.UpdatedAt = &v
+	}
+	s.SelectedIDs = make([]string, 0, len(c.display))
+	s.DisplayConfigurable = c.displayPath != ""
+	for _, entry := range c.display {
+		s.SelectedIDs = append(s.SelectedIDs, entry.ID)
+		found := false
+		for _, d := range s.Devices {
+			if d.ID == entry.ID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			s.Devices = append(s.Devices, Device{ID: entry.ID, Name: entry.Name, Kind: entry.Kind, Note: "设备未连接"})
+		}
 	}
 	return s
 }

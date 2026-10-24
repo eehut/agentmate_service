@@ -708,9 +708,11 @@
         try { const response = await fetch("/v1/devices", {cache:"no-store"}); if (!response.ok) throw new Error(); renderDevices(await response.json()); }
         catch (_) { byId("devices-sync").textContent = "设备状态暂不可用"; }
       }
+      let peripheralSaving=false;
       function renderPeripherals(snapshot) {
         if (!snapshot || !Array.isArray(snapshot.devices)) throw new Error("外设数据无效");
-        const currentPeripherals = snapshot.devices.filter(device => device.connected);
+        const selected = Array.isArray(snapshot.selected_ids) ? snapshot.selected_ids : [];
+        const currentPeripherals = snapshot.devices.filter(device => device.connected || selected.includes(device.id));
         const notice = byId("peripherals-notice");
         notice.hidden = !snapshot.error && !snapshot.stale;
         notice.textContent = snapshot.stale ? `采集失败，以下为上次结果，连接状态和电量可能已变化。${snapshot.error || ""}` : snapshot.error || "";
@@ -721,25 +723,47 @@
           const row = text("article", "row", "");
           const details = text("div", "", "");
           details.append(text("h3", "", device.name || "蓝牙外设"));
-          details.append(text("p", "quiet", `${kinds[device.kind] || "外设"} · ${snapshot.stale ? "上次已连接" : "已连接"}`));
+          details.append(text("p", "quiet", `${kinds[device.kind] || "外设"} · ${snapshot.stale ? "上次已连接" : device.connected ? "已连接" : "已断开"}`));
           const known = Number.isInteger(device.battery_percent) && device.battery_percent >= 0 && device.battery_percent <= 100;
           if (known) details.append(text("p", "quiet", `${sources[device.battery_source] || "设备电量"} · 采集于 ${relativeText(device.observed_at)}`));
           if (device.note) details.append(text("p", "quiet", device.note));
           const reading = text("div", "battery-reading", "");
-          reading.dataset.low = String(known && device.battery_percent <= 20);
+          reading.dataset.low = String(known && device.battery_percent < 30);
+          reading.style.color = !known ? "var(--muted)" : device.battery_percent < 30 ? "#e04e66" : device.battery_percent < 60 ? "#b77a0a" : "#0e9a62";
           reading.append(text("strong", "", known ? `${device.battery_percent}%` : "--"));
           reading.append(text("p", "quiet", snapshot.stale ? "上次读数" : known ? device.charging === true ? "充电中" : "剩余电量" : "电量未知"));
+          if (snapshot.display_configurable) {
+            const label = document.createElement("label");
+            const check = document.createElement("input"); check.type="checkbox";check.checked=selected.includes(device.id);
+            check.dataset.peripheralId=device.id;
+            check.disabled=!check.checked && selected.length>=4;
+            label.append(check,document.createTextNode(" 显示到设备"));details.append(label);
+          }
           row.append(details, reading); return row;
         });
         root.replaceChildren(...(cards.length ? cards : [text("div", "empty", snapshot.updated_at ? "未发现已连接的蓝牙键盘或鼠标。" : snapshot.error ? "蓝牙外设暂不可用。" : "正在读取蓝牙外设…")]));
         byId("peripherals-sync").textContent = snapshot.updated_at ? `${currentPeripherals.length} 台 · ${snapshot.stale ? "上次采集" : "采集于"} ${relativeText(snapshot.updated_at)}` : snapshot.error ? "采集不可用" : "正在采集";
         renderChrome();
       }
+      byId("peripherals").addEventListener("change", async event => {
+        if (peripheralSaving || !event.target.matches("input[data-peripheral-id]")) return;
+        peripheralSaving=true;
+        const inputs=[...byId("peripherals").querySelectorAll("input[data-peripheral-id]")];
+        const ids=inputs.filter(input=>input.checked).map(input=>input.dataset.peripheralId);
+        inputs.forEach(input=>{input.disabled=true;});
+        try {
+          const response=await fetch("/v1/peripherals/display",{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({selected_ids:ids})});
+          if (!response.ok) throw new Error(await response.text());
+          renderPeripherals(await response.json());
+        } catch(error) { peripheralSaving=false;await refreshPeripherals();byId("peripherals-notice").hidden=false;byId("peripherals-notice").textContent="保存显示选择失败："+error.message; } finally {peripheralSaving=false;}
+      });
       async function refreshPeripherals() {
+        if (peripheralSaving) return;
         try {
           const response = await fetch("/v1/peripherals", {cache:"no-store"});
           if (!response.ok) throw new Error();
-          renderPeripherals(await response.json());
+          const snapshot=await response.json();
+          if (!peripheralSaving) renderPeripherals(snapshot);
         } catch (_) {
           byId("peripherals-sync").textContent = "外设状态暂不可用";
           byId("peripherals-notice").hidden = false;

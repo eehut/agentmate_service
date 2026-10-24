@@ -127,6 +127,10 @@ const context = vm.createContext({TextDecoder,document:{title:'',getElementById:
   if (url === '/v1/status') body={total:sessions.length,sessions};
   if (url === '/v1/runtime') body=runtime;
   if (url === '/v1/devices') body=[device];
+  if (url === '/v1/peripherals/display') {
+    peripheralState={...peripheralState,selected_ids:JSON.parse(options.body).selected_ids};
+    return {ok:true,status:200,json:async()=>peripheralState};
+  }
   if (url === '/v1/peripherals') {
     if (peripheralFailure) throw new Error('peripherals unavailable');
     body=peripheralState;
@@ -150,6 +154,16 @@ const switchView = async view => { await tabs.fire('click',tabs.children.find(x=
   assert.match(byId('peripherals').textContent,/电量未知/);
   assert.equal(byId('peripherals').querySelectorAll('img').length,0,'device names are text');
   assert.equal(byId('peripherals').querySelectorAll('div[data-low=true]').length,1,'low battery indication');
+  peripheralState={...peripheralState,display_configurable:true,selected_ids:['keyboard']};
+  await intervals[1]();
+  let displayInputs=byId('peripherals').querySelectorAll('input[data-peripheral-id]');
+  assert.equal(displayInputs.length,2);
+  assert.equal(displayInputs[0].checked,true);
+  displayInputs[1].checked=true;
+  await byId('peripherals').listeners.change[0]({target:displayInputs[1]});
+  assert.deepEqual(peripheralState.selected_ids,['keyboard','mouse']);
+  assert.match(byId('peripherals').textContent,/显示到设备/);
+  peripheralState={...peripheralState,display_configurable:false,selected_ids:[]};
   peripheralState={...peripheralState,stale:true,error:'permission denied'};
   await intervals[1]();
   assert.equal(byId('peripherals-notice').hidden,false);

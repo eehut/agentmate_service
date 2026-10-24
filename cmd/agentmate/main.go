@@ -270,6 +270,9 @@ func serveUnified(parent context.Context, home, configPath string, cfg nodeconfi
 	usage := codexusage.New()
 	go usage.Run(stop)
 	peripherals := peripheral.New(logger)
+	if err := peripherals.ConfigureDisplay(filepath.Join(filepath.Dir(configPath), "peripheral-display.json")); err != nil {
+		return fmt.Errorf("initialize peripheral display: %w", err)
+	}
 	peripheralsDone := make(chan struct{})
 	go func() { defer close(peripheralsDone); peripherals.Run(ctx) }()
 	defer func() { cancel(); <-peripheralsDone }()
@@ -286,6 +289,7 @@ func serveUnified(parent context.Context, home, configPath string, cfg nodeconfi
 		if err != nil {
 			return err
 		}
+		devices.SetPeripherals(peripherals)
 		devicesDone = make(chan struct{})
 		go func() { defer close(devicesDone); devices.Run(ctx) }()
 		defer func() { cancel(); <-devicesDone }()

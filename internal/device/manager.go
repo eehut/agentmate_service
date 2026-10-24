@@ -88,6 +88,9 @@ type job struct {
 	value         int
 }
 type connection struct {
+	batterySupported bool
+	lastBattery      string
+	lastBatterySync  time.Time
 	mgr              *Manager
 	port             string
 	client           *atClient
@@ -125,6 +128,7 @@ type usageSource interface {
 }
 
 type Manager struct {
+	peripherals      peripheralSource
 	mu               sync.Mutex
 	firmwareReleases firmware.Releases
 	firmwareChecks   map[string]*firmwareCheck
@@ -624,10 +628,13 @@ func (c *connection) initialize() error {
 			c.mgr.logger.Warn("device setting query failed", "device_id", c.status.DeviceID, "setting", setting, "error", err)
 		}
 	}
-	for _, query := range []func() error{c.queryClockTheme, c.queryClockRGB, c.queryOTA} {
+	for _, query := range []func() error{c.queryClockTheme, c.queryClockRGB, c.queryOTA, c.queryBattery} {
 		if err := query(); err != nil && !optionalUnsupported(err) {
 			c.mgr.logger.Warn("device capability query failed", "device_id", c.status.DeviceID, "error", err)
 		}
+	}
+	if err := c.syncBattery(true); err != nil {
+		return err
 	}
 	c.lastPing = time.Now()
 	c.mgr.logger.Info("device ready", "device_id", c.status.DeviceID)
@@ -831,7 +838,10 @@ func (c *connection) reconcile() error {
 	if deleted > 0 || upserted > 0 {
 		c.mgr.logger.Debug("device reconcile", "device_id", c.status.DeviceID, "delete", deleted, "upsert", upserted)
 	}
-	return c.syncUsage(false, time.Time{})
+	if err := c.syncUsage(false, time.Time{}); err != nil {
+		return err
+	}
+	return c.syncBattery(false)
 }
 func (c *connection) syncUsage(force bool, deadline time.Time) error {
 	commands := usageCommandsInLocation(c.mgr.epoch, c.mgr.usage.Snapshot(), c.status.MaxUsageEntries, c.mgr.hostLocation())
@@ -1011,7 +1021,10 @@ func (c *connection) fullSync() error {
 		return err
 	}
 	c.mgr.logger.Debug("device full sync", "device_id", c.status.DeviceID, "sync_id", c.syncID, "sessions", len(next))
-	return c.syncUsage(true, deadline)
+	if err := c.syncUsage(true, deadline); err != nil {
+		return err
+	}
+	return c.syncBattery(true)
 }
 func (c *connection) audit() error {
 	c.lastAudit = time.Now()

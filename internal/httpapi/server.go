@@ -119,6 +119,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/v1/devices", s.deviceList)
 	mux.HandleFunc("/v1/devices/", s.deviceAction)
 	mux.HandleFunc("GET /v1/peripherals", s.peripheralList)
+	mux.HandleFunc("PATCH /v1/peripherals/display", s.peripheralDisplay)
 	if s.access != nil {
 		mux.HandleFunc("GET /v1/auth", s.authStatus)
 		mux.HandleFunc("POST /v1/auth/{action}", s.authAction)
