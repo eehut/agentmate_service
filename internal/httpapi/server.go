@@ -19,6 +19,7 @@ import (
 	"agentmate/internal/codexusage"
 	"agentmate/internal/device"
 	"agentmate/internal/model"
+	"agentmate/internal/peripheral"
 	"agentmate/internal/remote"
 	"agentmate/internal/service"
 	"agentmate/internal/sources"
@@ -49,6 +50,7 @@ type Server struct {
 	relay           *remote.Server
 	sources         *sources.Manager
 	devices         deviceController
+	peripherals     interface{ Snapshot() peripheral.Snapshot }
 	updates         updateController
 	sourceWrites    sync.Mutex
 	access          *PanelAccess
@@ -116,6 +118,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/sessions/clear-ended", s.clearEndedSessions)
 	mux.HandleFunc("/v1/devices", s.deviceList)
 	mux.HandleFunc("/v1/devices/", s.deviceAction)
+	mux.HandleFunc("GET /v1/peripherals", s.peripheralList)
 	if s.access != nil {
 		mux.HandleFunc("GET /v1/auth", s.authStatus)
 		mux.HandleFunc("POST /v1/auth/{action}", s.authAction)
@@ -505,12 +508,20 @@ func NewUnified(local *service.Manager, manager *sources.Manager, logger *slog.L
 
 // NewPanel secures browser APIs; hooks use the separate private handler.
 func NewPanel(local *service.Manager, manager *sources.Manager, logger *slog.Logger, devices *device.Manager, relay *remote.Server, access *PanelAccess, restart func(), listen string, listenEditable bool, updates ...updateController) http.Handler {
+	return NewPanelWithPeripherals(local, manager, logger, devices, nil, relay, access, restart, listen, listenEditable, updates...)
+}
+
+// NewPanelWithPeripherals adds local, read-only keyboard/mouse battery snapshots.
+func NewPanelWithPeripherals(local *service.Manager, manager *sources.Manager, logger *slog.Logger, devices *device.Manager, peripherals *peripheral.Collector, relay *remote.Server, access *PanelAccess, restart func(), listen string, listenEditable bool, updates ...updateController) http.Handler {
 	if access == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "panel authentication unavailable", 503) })
 	}
 	s := &Server{manager: local, statusSource: manager, sources: manager, logger: logger, usage: manager.Usage(), relay: relay, access: access, restart: restart, listen: listen, listenEditable: listenEditable, instanceID: remote.RandomID()}
 	if devices != nil {
 		s.devices = devices
+	}
+	if peripherals != nil {
+		s.peripherals = peripherals
 	}
 	if len(updates) > 0 {
 		s.updates = updates[0]

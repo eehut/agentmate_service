@@ -112,6 +112,20 @@ Windows 安装使用 `.\install.cmd`，同样支持本地 hooks 和 COM 口设�
 
 接入、配置迁移和 API 详见 [统一节点](docs/unified_nodes.md)。服务、远程节点及固件必须配套使用协议 2，不支持旧运行协议。
 
+## 蓝牙键盘与鼠标电量
+
+面板“设备”页显示服务所在电脑已连接的蓝牙键盘、鼠标及电量。后台启动时采集一次，之后每分钟更新；网页轮询只读取内存缓存，不触发蓝牙扫描或重复读取。外设数据仅用于本机面板 API，不经远程节点订阅或串口发送给 ESP32，重启不保留。
+
+- macOS：读取系统蓝牙信息和 HID 电量，补充标准 BLE Battery Service 与 Logitech HID++ 电量查询。原生采集需要启用 cgo；首次使用可能需要允许蓝牙访问，Logitech 查询可能需要在“系统设置 → 隐私与安全性 → 输入监控”授权 AgentMate／运行它的程序。拒绝授权时仍显示可识别的设备及原因。仅查询已连接外设，不搜索附近设备或自动配对。
+- Linux：通过系统 D-Bus 读取 BlueZ 的设备连接状态和 `org.bluez.Battery1.Percentage`；需运行 BlueZ 并允许当前用户访问系统总线，不依赖 `bluetoothctl` 或 root。
+- Windows：使用系统自带 Windows PowerShell、WinRT 和 PnP 电量属性；系统属性缺失时尝试已连接 BLE 设备的标准电量服务。后台执行不打开控制台窗口，不修改执行策略。
+
+设备是否支持电量上报取决于型号和驱动；未提供或未获授权时显示 `--`，不会以 0% 代替未知。0% 是有效读数。低于或等于 20% 的电量突出显示。采集失败保留上次成功结果并标记过期，采集成功后移除已断开的设备。同名设备按系统身份区分；macOS BLE 无法安全匹配同名设备时不分配电量。
+
+`GET /v1/peripherals` 使用面板登录认证，返回 `devices`、`updated_at`、`stale`、可选 `error` 和 `poll_interval_seconds`。设备包含不透明 `id`、`name`、`kind`（`keyboard`／`mouse`／`keyboard_mouse`）、`connected`、可空的 `battery_percent`、可选 `battery_source`、`charging`、`observed_at`、`note`。`observed_at` 表示 AgentMate 采集到该读数的时间，不能保证系统缓存的原始电量更新时间；`stale` 为真时设备的连接状态也是上次结果。蓝牙地址不返回给网页。
+
+验证外设采集与面板：`go test ./internal/peripheral ./internal/httpapi`。本机只读实测可使用 `AGENTMATE_TEST_BLUETOOTH=1 go test ./internal/peripheral -run '^TestHardwareBluetooth$' -count=1 -v`，可能触发系统蓝牙授权提示。
+
 ## ESP32 设备
 
 Daemon 每三秒扫描 CH340 USB 串口桥（厂商 ID `1a86`）的 macOS `/dev/cu.*` 或 Linux `/dev/ttyUSB*` 端口（Windows 发现 `COM*`），并通过 AgentMate `HELLO` 确认协议。也可用 `-device-ports /dev/cu.usbserialXXXX` 指定端口；多个端口用逗号分隔。macOS 自动读取 USB 厂商 ID 需要启用 cgo 构建；不含 cgo 的 macOS 构建需指定端口。正常模式设备接入后直接校时并同步会话和用量，无需配对。新烧录设备若处于产测模式，面板会提示先完成产测并通过 `AT+MODE=NORMAL` 切换模式。面板还提供 TFT 亮度、灯环亮度、旋转角度、时间待机页预设与自定义 RGB 配色设置，以及临时显示／关闭设备信息页。支持 OTA 的设备可在面板检查官方固件更新、下载较新应用镜像并通过串口升级，也可选择本地应用 `.bin`；两种方式均可查看进度并在提交前取消。服务校验镜像并在设备重启自检后确认运行版本。旧设备需先烧录支持 OTA 与回滚 bootloader 的基础固件，接口和限制见 [设备协议](docs/device_ui_protocol.md#时间待机页配色与本地串口升级)。

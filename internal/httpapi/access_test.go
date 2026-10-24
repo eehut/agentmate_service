@@ -60,7 +60,7 @@ func setupPanel(t *testing.T, s *Server) *http.Cookie {
 func TestPanelPasswordLifecycle(t *testing.T) {
 	s, root := panelFixture(t)
 	local, addr := "http://127.0.0.1:8765", "127.0.0.1:4000"
-	for _, path := range []string{"/v1/status", "/v1/sessions", "/v1/runtime", "/v1/codex-usage", "/v1/devices", "/v1/sources", "/v1/settings", "/v1/web-access", "/v1/access/export", "/v1/update", "/v1/restart"} {
+	for _, path := range []string{"/v1/status", "/v1/sessions", "/v1/runtime", "/v1/codex-usage", "/v1/devices", "/v1/peripherals", "/v1/sources", "/v1/settings", "/v1/web-access", "/v1/access/export", "/v1/update", "/v1/restart"} {
 		if w := panelRequest(s, "GET", path, "", local, addr, nil); w.Code != 401 {
 			t.Fatalf("unprotected %s: %d", path, w.Code)
 		}

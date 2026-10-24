@@ -69,6 +69,11 @@ byId('firmware-file').files = [];
 byId('firmware-form').append(byId('firmware-file'), byId('firmware-upload'));
 byId('firmware-dialog').append(byId('firmware-form'));
 const stamp = '2026-10-11T04:00:00Z';
+let peripheralState = {devices:[
+  {id:'keyboard',name:'<img src=x onerror=alert(1)>',kind:'keyboard',connected:true,battery_percent:0,observed_at:stamp},
+  {id:'mouse',name:'Mouse',kind:'mouse',connected:true,battery_percent:null,note:'系统未提供电量'}
+],updated_at:stamp,stale:false,poll_interval_seconds:60};
+let peripheralFailure = false;
 let sessions = [
   {provider:'codex',session_id:'same-id',host_label:'LOCAL',session_short_name:'S1',state:'working',project:'local',last_event_at:stamp,context_usage:{used_percent:0,used_tokens:0,window_tokens:100}},
   {provider:'claude',session_id:'permission',host_label:'LOCAL',state:'permission_required',project:'<img src=x onerror=alert(1)>',last_event_at:stamp,last_message:'<script>unsafe</script>',last_task:{status:'failed',message:'test error',finished_at:stamp}},
@@ -122,6 +127,10 @@ const context = vm.createContext({TextDecoder,document:{title:'',getElementById:
   if (url === '/v1/status') body={total:sessions.length,sessions};
   if (url === '/v1/runtime') body=runtime;
   if (url === '/v1/devices') body=[device];
+  if (url === '/v1/peripherals') {
+    if (peripheralFailure) throw new Error('peripherals unavailable');
+    body=peripheralState;
+  }
   if (url === '/v1/codex-usage') body={available:true,limits:[{name:'Codex',primary:{usedPercent:0,windowDurationMins:300},secondary:{usedPercent:120,windowDurationMins:10080}}]};
   if (url === '/v1/update') body={current_version:'test',platform:'test',can_upgrade:false};
   if (url === '/v1/settings') body={session_timeout_minutes:12};
@@ -136,6 +145,25 @@ const switchView = async view => { await tabs.fire('click',tabs.children.find(x=
   await tick();
   assert.equal(byId('connection-text').textContent, '实时连接');
   assert.equal(byId('sessions').children.length,4);
+  assert.equal(byId('peripherals').children.length,2);
+  assert.match(byId('peripherals').textContent,/0%/,'zero battery must be displayed');
+  assert.match(byId('peripherals').textContent,/电量未知/);
+  assert.equal(byId('peripherals').querySelectorAll('img').length,0,'device names are text');
+  assert.equal(byId('peripherals').querySelectorAll('div[data-low=true]').length,1,'low battery indication');
+  peripheralState={...peripheralState,stale:true,error:'permission denied'};
+  await intervals[1]();
+  assert.equal(byId('peripherals-notice').hidden,false);
+  assert.match(byId('peripherals-notice').textContent,/上次结果/);
+  assert.match(byId('peripherals').textContent,/上次已连接/);
+  peripheralFailure=true;
+  await intervals[1]();
+  assert.equal(byId('connection-text').textContent,'实时连接','peripheral failure must not fail session refresh');
+  assert.match(byId('peripherals-notice').textContent,/无法获取最新/);
+  peripheralFailure=false;
+  peripheralState={devices:[],updated_at:stamp,stale:false};
+  await intervals[1]();
+  assert.match(byId('peripherals').textContent,/未发现已连接/,'disconnected devices removed');
+  assert.equal(byId('peripherals-notice').hidden,true,'successful refresh clears error');
   assert.equal(byId('sessions').children[0].dataset.state,'permission_required','attention sorts first');
   assert.equal(byId('sessions-view').hidden,false);
   for (const view of ['sources','devices','settings']) assert.equal(byId(`${view}-view`).hidden,true);

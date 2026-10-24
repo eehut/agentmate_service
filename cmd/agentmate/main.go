@@ -39,6 +39,7 @@ import (
 	"agentmate/internal/httpapi"
 	"agentmate/internal/install"
 	"agentmate/internal/ipc"
+	"agentmate/internal/peripheral"
 	"agentmate/internal/plainlog"
 	"agentmate/internal/remote"
 	"agentmate/internal/service"
@@ -268,6 +269,10 @@ func serveUnified(parent context.Context, home, configPath string, cfg nodeconfi
 	go local.RunExpiry(stop, 5*time.Second)
 	usage := codexusage.New()
 	go usage.Run(stop)
+	peripherals := peripheral.New(logger)
+	peripheralsDone := make(chan struct{})
+	go func() { defer close(peripheralsDone); peripherals.Run(ctx) }()
+	defer func() { cancel(); <-peripheralsDone }()
 	go codexusage.RunSessionContext(stop, local, logger)
 	manager, err := sources.New(configPath, local, usage, logger)
 	if err != nil {
@@ -321,9 +326,9 @@ func serveUnified(parent context.Context, home, configPath string, cfg nodeconfi
 	}
 	var handler http.Handler
 	if updates != nil {
-		handler = httpapi.NewPanel(local, manager, logger, devices, relay, panelAccess, requestRestart, cfg.Listen, listenEditable, updates)
+		handler = httpapi.NewPanelWithPeripherals(local, manager, logger, devices, peripherals, relay, panelAccess, requestRestart, cfg.Listen, listenEditable, updates)
 	} else {
-		handler = httpapi.NewPanel(local, manager, logger, devices, relay, panelAccess, requestRestart, cfg.Listen, listenEditable)
+		handler = httpapi.NewPanelWithPeripherals(local, manager, logger, devices, peripherals, relay, panelAccess, requestRestart, cfg.Listen, listenEditable)
 	}
 	web := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 << 10}
 	defer web.Close()

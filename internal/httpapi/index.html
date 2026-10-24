@@ -217,6 +217,9 @@
     .row h3 { font-size: 15px; font-weight: 600; letter-spacing: -0.02em; }
     .quiet { margin-top: 3px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
     .warn { color: var(--red); }
+    .battery-reading { min-width: 66px; text-align: right; }
+    .battery-reading strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+    .battery-reading[data-low="true"] strong { color: var(--red); }
     .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
     .check { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
     .btn, .text-btn, .tabs button, .filters button, .hosts button { font-size: 13px; }
@@ -404,9 +407,17 @@
         </section>
         <section class="block"><div class="block-head"><h2>订阅客户端</h2></div><div class="sheet" id="client-list"><div class="empty">正在读取订阅客户端…</div></div></section>
       </section>
-      <section id="devices-view" aria-label="ESP32 设备" hidden>
-        <div class="block-head"><h2>已识别设备</h2><span class="mono" id="devices-sync">等待扫描</span></div>
-        <div class="sheet" id="devices"><div class="empty">正在扫描 USB 串口…</div></div>
+      <section id="devices-view" aria-label="设备与外设" hidden>
+        <section class="block" aria-labelledby="peripherals-title">
+          <div class="block-head"><h2 id="peripherals-title">蓝牙键盘与鼠标</h2><span class="mono" id="peripherals-sync" role="status" aria-live="polite">等待采集</span></div>
+          <p class="quiet">服务所在电脑已连接的蓝牙键盘和鼠标，电量每分钟采集。</p>
+          <p class="notice" id="peripherals-notice" role="status" hidden></p>
+          <div class="sheet" id="peripherals"><div class="empty">正在读取蓝牙外设…</div></div>
+        </section>
+        <section class="block">
+          <div class="block-head"><h2>已识别设备</h2><span class="mono" id="devices-sync">等待扫描</span></div>
+          <div class="sheet" id="devices"><div class="empty">正在扫描 USB 串口…</div></div>
+        </section>
       </section>
       <section id="settings-view" aria-label="服务设置" hidden>
         <section class="block" id="web-access-settings" aria-labelledby="web-access-title" hidden>
@@ -697,6 +708,44 @@
         try { const response = await fetch("/v1/devices", {cache:"no-store"}); if (!response.ok) throw new Error(); renderDevices(await response.json()); }
         catch (_) { byId("devices-sync").textContent = "设备状态暂不可用"; }
       }
+      function renderPeripherals(snapshot) {
+        if (!snapshot || !Array.isArray(snapshot.devices)) throw new Error("外设数据无效");
+        const currentPeripherals = snapshot.devices.filter(device => device.connected);
+        const notice = byId("peripherals-notice");
+        notice.hidden = !snapshot.error && !snapshot.stale;
+        notice.textContent = snapshot.stale ? `采集失败，以下为上次结果，连接状态和电量可能已变化。${snapshot.error || ""}` : snapshot.error || "";
+        const root = byId("peripherals");
+        const kinds = {keyboard:"键盘", mouse:"鼠标", keyboard_mouse:"键盘／鼠标"};
+        const sources = {"macos-system":"系统电量", "macos-hid":"系统电量", "windows-system":"系统电量", bluez:"系统电量", "ble-battery":"设备上报", "logitech-hidpp":"设备上报"};
+        const cards = currentPeripherals.map(device => {
+          const row = text("article", "row", "");
+          const details = text("div", "", "");
+          details.append(text("h3", "", device.name || "蓝牙外设"));
+          details.append(text("p", "quiet", `${kinds[device.kind] || "外设"} · ${snapshot.stale ? "上次已连接" : "已连接"}`));
+          const known = Number.isInteger(device.battery_percent) && device.battery_percent >= 0 && device.battery_percent <= 100;
+          if (known) details.append(text("p", "quiet", `${sources[device.battery_source] || "设备电量"} · 采集于 ${relativeText(device.observed_at)}`));
+          if (device.note) details.append(text("p", "quiet", device.note));
+          const reading = text("div", "battery-reading", "");
+          reading.dataset.low = String(known && device.battery_percent <= 20);
+          reading.append(text("strong", "", known ? `${device.battery_percent}%` : "--"));
+          reading.append(text("p", "quiet", snapshot.stale ? "上次读数" : known ? device.charging === true ? "充电中" : "剩余电量" : "电量未知"));
+          row.append(details, reading); return row;
+        });
+        root.replaceChildren(...(cards.length ? cards : [text("div", "empty", snapshot.updated_at ? "未发现已连接的蓝牙键盘或鼠标。" : snapshot.error ? "蓝牙外设暂不可用。" : "正在读取蓝牙外设…")]));
+        byId("peripherals-sync").textContent = snapshot.updated_at ? `${currentPeripherals.length} 台 · ${snapshot.stale ? "上次采集" : "采集于"} ${relativeText(snapshot.updated_at)}` : snapshot.error ? "采集不可用" : "正在采集";
+        renderChrome();
+      }
+      async function refreshPeripherals() {
+        try {
+          const response = await fetch("/v1/peripherals", {cache:"no-store"});
+          if (!response.ok) throw new Error();
+          renderPeripherals(await response.json());
+        } catch (_) {
+          byId("peripherals-sync").textContent = "外设状态暂不可用";
+          byId("peripherals-notice").hidden = false;
+          byId("peripherals-notice").textContent = "无法获取最新外设状态，以下可能为上次结果。";
+        }
+      }
       byId("devices").addEventListener("click", async event => {
         const button = event.target.closest("button[data-device-id]");
         if (!button) return;
@@ -899,7 +948,7 @@
       const pages = {
         sessions:["会话监视", "查看本地与远程 Agent 会话的当前状态。"],
         sources:["来源管理", "查看本地与远程 Agent 会话的连接，并管理订阅客户端。"],
-        devices:["ESP32 设备", "本机 USB 直连的设备、串口状态与显示设置。"],
+        devices:["设备与外设", "查看本机蓝牙键盘、鼠标电量，以及 USB 设备和显示设置。"],
         settings:["服务设置", "管理访问密码、外部访问、会话超时与服务更新。"]
       };
       let activeView = "sessions";
@@ -946,7 +995,7 @@
         let value = "—", caption = "个已识别会话";
         if (activeView === "sessions" && latestStatus) value = (latestStatus.sessions || []).filter(item => !hostFilter || hostLabel(item) === hostFilter).length;
         if (activeView === "sources") { value = runtime ? 1 + (runtime.sources || []).filter(item => item.enabled && item.state === "online").length : "—"; caption = "个来源在线"; }
-        if (activeView === "devices") { value = currentDevices.filter(item => item.state === "online").length; caption = "台设备在线"; }
+        if (activeView === "devices") { value = currentDevices.filter(item => item.state === "online").length; caption = "台 AgentMate 在线"; }
         if (activeView === "settings") { value = updateView?.current_version || "—"; caption = "当前版本"; }
         byId("page-stat").replaceChildren(text("strong", "", String(value)), text("span", "", caption));
       }
@@ -1407,6 +1456,7 @@
             renderUsage(null);
           }
           await refreshDevices();
+          await refreshPeripherals();
           const runtimeResponse = await fetch("/v1/runtime", {cache:"no-store"});
           if (runtimeResponse.ok) renderRuntime(await runtimeResponse.json());
           const accessResponse = await fetch("/v1/web-access", {cache:"no-store"});
