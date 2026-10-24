@@ -243,6 +243,27 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for setting, raw := range input {
+			if setting == "clock_rgb" {
+				var channels map[string]*int
+				if json.Unmarshal(raw, &channels) != nil || len(channels) != 3 || channels["r"] == nil || channels["g"] == nil || channels["b"] == nil {
+					http.Error(w, "clock RGB requires integer r, g and b channels", 400)
+					return
+				}
+				rgb := device.ClockRGB{R: *channels["r"], G: *channels["g"], B: *channels["b"]}
+				if !rgb.Valid() {
+					http.Error(w, "clock RGB channels must be between 0 and 255", 400)
+					return
+				}
+				controller, ok := s.devices.(interface {
+					SetClockRGB(string, device.ClockRGB) error
+				})
+				if !ok {
+					http.Error(w, "clock RGB unavailable", 422)
+					return
+				}
+				err = controller.SetClockRGB(id, rgb)
+				continue
+			}
 			if setting == "clock_theme" {
 				var theme string
 				if json.Unmarshal(raw, &theme) != nil || !device.ValidClockTheme(theme) {

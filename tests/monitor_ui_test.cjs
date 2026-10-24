@@ -60,7 +60,7 @@ function form(id, fields) {
 const timeoutForm = byId('session-settings-form'); timeoutForm.elements = {minutes:byId('session-timeout')};
 const save = new Element('button'); save.type = 'submit'; timeoutForm.append(byId('session-timeout'), save);
 form('server-form', ['id', 'name', 'url', 'token', 'fingerprint', 'enabled']);
-for (const setting of ['tft_brightness', 'led_brightness', 'rotation']) {
+for (const setting of ['tft_brightness', 'led_brightness', 'rotation', 'clock_theme', 'clock_rgb']) {
   const el = new Element('form'); el.dataset.setting = setting; el.elements = {value:new Element('input')};
   const button = new Element('button'); button.type = 'submit'; el.append(el.elements.value, button); byId('device-dialog').append(el);
 }
@@ -186,6 +186,38 @@ const switchView = async view => { await tabs.fire('click',tabs.children.find(x=
   const deviceRequest = requests.find(x=>x.url.endsWith('/settings') && x.url.includes('/devices/'));
   assert.deepEqual(JSON.parse(deviceRequest.options.body),{tft_brightness:80});
   assert.equal(deviceRequest.options.method,'PATCH');
+  const colorForm = byId('device-dialog').querySelector('form[data-setting="clock_rgb"]');
+  const themeForm = byId('device-dialog').querySelector('form[data-setting="clock_theme"]');
+  assert.equal(colorForm.hidden,true,'old firmware hides custom RGB');
+  assert.equal(themeForm.hidden,true,'unknown theme capability hides presets');
+  assert.equal(byId('clock-theme-custom').disabled,true);
+  device.clock_theme='MINT';
+  await byId('devices').fire('click',configure);
+  assert.equal(themeForm.hidden,false,'legacy themes remain available');
+  assert.equal(themeForm.elements.value.value,'MINT');
+  assert.equal(colorForm.hidden,true);
+  device.clock_rgb={r:18,g:171,b:239}; device.clock_theme='CUSTOM';
+  await byId('devices').fire('click',configure);
+  assert.equal(colorForm.hidden,false);
+  assert.equal(colorForm.elements.value.value,'#12abef');
+  assert.equal(themeForm.elements.value.value,'CUSTOM');
+  assert.equal(byId('clock-theme-custom').disabled,false);
+  colorForm.elements.value.value='#00ff80';
+  await intervals[1]();
+  assert.equal(colorForm.elements.value.value,'#00ff80','polling preserves unsaved color');
+  await byId('device-dialog').fire('submit',colorForm);
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{clock_rgb:{r:0,g:255,b:128}});
+  themeForm.elements.value.value='CUSTOM';
+  await byId('device-dialog').fire('submit',themeForm);
+  assert.deepEqual(JSON.parse(requests.at(-1).options.body),{clock_theme:'CUSTOM'});
+  device.clock_rgb={r:0,g:0,b:0};
+  await byId('devices').fire('click',configure);
+  assert.equal(colorForm.elements.value.value,'#000000','black is a valid saved color');
+  delete device.clock_rgb;
+  device.clock_theme='AMBER';
+  await byId('devices').fire('click',configure);
+  assert.equal(colorForm.hidden,true,'switching back to old firmware removes custom controls');
+  assert.equal(byId('clock-theme-custom').disabled,true);
   await byId('device-dialog').close();
   const uploadRequests = () => requests.filter(x => x.url.endsWith('/upgrade') && x.url.includes('/devices/'));
   const openFirmware = async () => {

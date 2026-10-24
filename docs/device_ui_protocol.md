@@ -96,12 +96,15 @@ AGENTMATE_TEST_PORT=/dev/cu.usbserial-10 go test ./internal/httpapi -run TestHar
 
 ## 时间待机页配色与本地串口升级
 
-协议主版本保持 2；连接初始化时查询可选的 `CLOCKTHEME?` 和 `OTA?` 能力。旧固件返回 `UNKNOWN_COMMAND`／`UNSUPPORTED_FEATURE` 时仍照常同步会话，面板禁用对应功能。其他查询失败记录诊断并保持现有设备功能。
+协议主版本保持 2；连接初始化时查询可选的 `CLOCKTHEME?`、`CLOCKRGB?` 和 `OTA?` 能力。旧固件返回 `UNKNOWN_COMMAND`／`UNSUPPORTED_FEATURE` 时仍照常同步会话，面板禁用对应功能。其他查询失败记录诊断并保持现有设备功能。
 
-在“配置设备”中选择暖琥珀 `AMBER`、白色 `WHITE`、薄荷绿 `MINT` 或 Codex 紫色 `CODEX`。配色仅影响时间日期待机页，由设备保存 NVS，服务读取回显确认。
+在“配置设备”中选择暖琥珀 `AMBER`、白色 `WHITE`、薄荷绿 `MINT` 或 Codex 紫色 `CODEX`。支持自定义 RGB 的设备还可使用颜色选择器：`AT+CLOCKRGB=<r>,<g>,<b>` 的三个通道为 0～255 整数，保存后自动启用 `CUSTOM`；`AT+CLOCKRGB?` 查询已保存颜色，切换预设仍保留该值，`AT+CLOCKTHEME=CUSTOM` 可恢复。黑色也是合法值。配色仅影响时间日期待机页，由设备保存 NVS，服务读取主题与 RGB 回显确认。旧固件仍可使用四套预设，隐藏自定义颜色控件。
 
 - `PATCH /v1/devices/{device_id}/settings` 使用 `{"clock_theme":"MINT"}`，每次只能提交一项设置。非法主题返回 400，不支持返回 422，离线返回 503，忙碌返回 409，成功入队返回 202。
-- `GET /v1/devices` 保留原整数 `settings`，新增顶层 `clock_theme`、`ota` 和最近一次 `upgrade`；未知能力省略。升级中设备状态为 `upgrading`，关闭配置和安全移除操作。
+- `PATCH /v1/devices/{device_id}/settings` 也接受 `{"clock_rgb":{"r":18,"g":171,"b":239}}`，或 `{"clock_theme":"CUSTOM"}` 恢复保存的自定义颜色；RGB 三通道必须完整且为 0～255 整数，不接受额外字段。状态码与预设设置一致。
+- `GET /v1/devices` 保留原整数 `settings`，新增顶层 `clock_theme`、`clock_rgb`（`{"r":18,"g":171,"b":239}`）、`ota` 和最近一次 `upgrade`；未知能力省略。升级中设备状态为 `upgrading`，关闭配置和安全移除操作。
+
+自定义配色测试覆盖通道边界、非法请求／响应、保存失败、旧固件兼容、离线历史和面板颜色转换。停止占用串口的 daemon 后，可用 `AGENTMATE_TEST_PORT=<串口> go test ./internal/httpapi -run '^TestHardwareClockRGBHTTP$' -count=1 -v` 验证实际 HTTP 入队、RGB 回读与预设／CUSTOM 切换；测试结束恢复原有 RGB 和主题。
 
 设备卡片的“本地文件升级”打开独立弹窗，选择本地应用 `.bin` 并点击“上传并升级”。设备状态轮询保留文件控件与选择结果；设备离线时禁用上传，恢复在线后可继续。不接受 ZIP、合并 Flash 镜像、bootloader、分区表或字库。服务检查 ESP32-C3 镜像头、应用描述符、工程名与版本，从描述符读取目标版本，并对原始文件计算 SHA-256。文件大小以设备 `OTA?` 报告容量为准，HTTP 上传额外限制为 4 MiB。允许同版本重刷与降级，面板提交前展示当前／目标版本并确认；已有 READY 镜像在重新上传前丢弃。
 

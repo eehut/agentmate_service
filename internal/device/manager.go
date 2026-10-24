@@ -22,6 +22,7 @@ import (
 type Status struct {
 	FirmwareUpdate  *FirmwareUpdateView `json:"firmware_update,omitempty"`
 	ClockTheme      string              `json:"clock_theme,omitempty"`
+	ClockRGB        *ClockRGB           `json:"clock_rgb,omitempty"`
 	OTA             *OTAStatus          `json:"ota,omitempty"`
 	Upgrade         *UpgradeOperation   `json:"upgrade,omitempty"`
 	DeviceID        string              `json:"device_id"`
@@ -40,6 +41,7 @@ type Status struct {
 // A port belongs to a live connection or a temporary port pause.
 type deviceRecord struct {
 	ClockTheme      string
+	ClockRGB        *ClockRGB
 	OTA             *OTAStatus
 	DeviceID        string
 	Model           string
@@ -53,7 +55,7 @@ type deviceRecord struct {
 }
 
 func (r deviceRecord) status() Status {
-	return Status{ClockTheme: r.ClockTheme, OTA: r.OTA, DeviceID: r.DeviceID, Model: r.Model, Firmware: r.Firmware,
+	return Status{ClockTheme: r.ClockTheme, ClockRGB: cloneClockRGB(r.ClockRGB), OTA: r.OTA, DeviceID: r.DeviceID, Model: r.Model, Firmware: r.Firmware,
 		State: r.State, MaxSessions: r.MaxSessions, MaxUsageEntries: r.MaxUsageEntries,
 		LastHeartbeatAt: r.LastHeartbeatAt, Error: r.Error, Settings: cloneSettings(r.Settings)}
 }
@@ -71,7 +73,7 @@ func (c *connection) remember() {
 	if other := m.byPort[c.port]; other != nil && other != c {
 		return
 	}
-	m.history[s.DeviceID] = deviceRecord{ClockTheme: s.ClockTheme, OTA: s.OTA, DeviceID: s.DeviceID, Model: s.Model, Firmware: s.Firmware,
+	m.history[s.DeviceID] = deviceRecord{ClockTheme: s.ClockTheme, ClockRGB: cloneClockRGB(s.ClockRGB), OTA: s.OTA, DeviceID: s.DeviceID, Model: s.Model, Firmware: s.Firmware,
 		State: s.State, MaxSessions: s.MaxSessions, MaxUsageEntries: s.MaxUsageEntries,
 		LastHeartbeatAt: s.LastHeartbeatAt, Error: s.Error, Settings: cloneSettings(s.Settings)}
 }
@@ -190,6 +192,7 @@ func (m *Manager) List() []Status {
 			s = c.status
 		}
 		s.Settings = cloneSettings(s.Settings)
+		s.ClockRGB = cloneClockRGB(s.ClockRGB)
 		s = m.upgradeStatus(m.pausedStatus(s))
 		items = append(items, s)
 	}
@@ -197,6 +200,7 @@ func (m *Manager) List() []Status {
 		if _, ok := m.history[id]; !ok {
 			s := c.status
 			s.Settings = cloneSettings(s.Settings)
+			s.ClockRGB = cloneClockRGB(s.ClockRGB)
 			s = m.upgradeStatus(m.pausedStatus(s))
 			items = append(items, s)
 		}
@@ -235,6 +239,9 @@ func (m *Manager) Queue(id string, j job) error {
 		return ErrConflict
 	}
 	if j.kind == "clock_theme" && c.status.ClockTheme == "" {
+		return ErrUnsupported
+	}
+	if (j.kind == "clock_rgb" || (j.kind == "clock_theme" && j.text == "CUSTOM")) && c.status.ClockRGB == nil {
 		return ErrUnsupported
 	}
 	select {
@@ -561,10 +568,18 @@ func (c *connection) handleJob(j job) {
 	switch j.kind {
 	case "upgrade":
 		c.runUpgrade(j.firmware, j.upgrade)
-	case "clock_theme":
-		_, result = c.send("AT+CLOCKTHEME=" + j.text)
+	case "clock_theme", "clock_rgb":
+		command := "CLOCKTHEME"
+		if j.kind == "clock_rgb" {
+			command = "CLOCKRGB"
+		}
+		c.mgr.logger.Debug("device clock color apply", "device_id", c.status.DeviceID, "setting", j.kind)
+		_, result = c.send("AT+" + command + "=" + j.text)
 		if result == nil {
 			result = c.queryClockTheme()
+		}
+		if result == nil && j.kind == "clock_rgb" {
+			result = c.queryClockRGB()
 		}
 		if result != nil {
 			c.setState("online", result.Error())
@@ -609,7 +624,7 @@ func (c *connection) initialize() error {
 			c.mgr.logger.Warn("device setting query failed", "device_id", c.status.DeviceID, "setting", setting, "error", err)
 		}
 	}
-	for _, query := range []func() error{c.queryClockTheme, c.queryOTA} {
+	for _, query := range []func() error{c.queryClockTheme, c.queryClockRGB, c.queryOTA} {
 		if err := query(); err != nil && !optionalUnsupported(err) {
 			c.mgr.logger.Warn("device capability query failed", "device_id", c.status.DeviceID, "error", err)
 		}

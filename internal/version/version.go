@@ -9,4 +9,4 @@
 package version
 
 // Version 是当前服务版本，使用语义化版本，不含前导 v。
-var Version = "0.6.0"
+var Version = "0.7.0"

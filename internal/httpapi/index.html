@@ -251,6 +251,7 @@
       padding: 8px 10px;
     }
     input[type="number"] { width: 120px; }
+    input[type="color"] { width: 120px; height: 38px; padding: 3px; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; }
     textarea { min-height: 132px; resize: vertical; font: 12px/1.45 ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
     .access { margin-top: 12px; }
     .access p { margin-bottom: 8px; }
@@ -482,8 +483,12 @@
       <button class="btn" type="submit">设置</button>
     </form>
     <form data-setting="clock_theme" hidden>
-      <label class="field">时间待机页配色<select name="value"><option value="AMBER">暖琥珀</option><option value="WHITE">白色</option><option value="MINT">薄荷绿</option><option value="CODEX">Codex 紫色</option></select></label>
+      <label class="field">时间待机页配色<select name="value"><option value="AMBER">暖琥珀</option><option value="WHITE">白色</option><option value="MINT">薄荷绿</option><option value="CODEX">Codex 紫色</option><option value="CUSTOM" id="clock-theme-custom" hidden disabled>自定义颜色</option></select></label>
       <button class="btn" type="submit">设置</button>
+    </form>
+    <form data-setting="clock_rgb" hidden>
+      <label class="field">自定义时间颜色<input name="value" type="color" value="#f1bc74" required></label>
+      <button class="btn" type="submit">应用颜色</button>
     </form>
     <p class="quiet" id="clock-theme-help"></p>
     <p class="quiet"><button class="btn" type="button" data-show-info="10">显示设备信息（10 秒）</button> <button class="btn" type="button" data-show-info="0">关闭设备信息</button></p>
@@ -760,9 +765,14 @@
           if (form.dataset.setting === "clock_theme") {
             form.hidden = !device.clock_theme;
             if (device.clock_theme) form.elements.value.value = device.clock_theme;
+          } else if (form.dataset.setting === "clock_rgb") {
+            form.hidden = !device.clock_rgb;
+            if (device.clock_rgb) form.elements.value.value = "#" + [device.clock_rgb.r, device.clock_rgb.g, device.clock_rgb.b].map(value => value.toString(16).padStart(2, "0")).join("");
           } else form.elements.value.value = String(device.settings?.[form.dataset.setting] ?? 0);
         }
-        byId("clock-theme-help").textContent = device.clock_theme ? "配色只影响待机时间与日期，保存后重启仍保留。" : "当前固件未提供待机页配色功能。";
+        byId("clock-theme-custom").hidden = !device.clock_rgb;
+        byId("clock-theme-custom").disabled = !device.clock_rgb;
+        byId("clock-theme-help").textContent = device.clock_rgb ? "应用颜色后自动启用自定义配色；切换预设会保留自定义颜色。配色只影响待机时间与日期，重启后保留。" : device.clock_theme ? "配色只影响待机时间与日期，保存后重启仍保留。当前固件未提供自定义颜色功能。" : "当前固件未提供待机页配色功能。";
         deviceDialog.showModal();
       });
       byId("firmware-dialog-close").addEventListener("click", () => firmwareDialog.close());
@@ -856,6 +866,10 @@
         deviceDialogResult.textContent = "正在提交…";
         try {
           const body = {[form.dataset.setting]: form.dataset.setting === "clock_theme" ? form.elements.value.value : Number(form.elements.value.value)};
+          if (form.dataset.setting === "clock_rgb") {
+            const hex = form.elements.value.value.slice(1);
+            body.clock_rgb = {r:parseInt(hex.slice(0, 2), 16), g:parseInt(hex.slice(2, 4), 16), b:parseInt(hex.slice(4, 6), 16)};
+          }
           const response = await fetch(`${deviceDialog.dataset.actionPath}/settings`, {method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
           if (!response.ok) throw new Error(await response.text());
           if (deviceDialog.dataset.deviceId === id) deviceDialogResult.textContent = "已提交，设备正在应用设置。";
