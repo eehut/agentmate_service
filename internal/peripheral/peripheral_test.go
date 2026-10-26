@@ -162,19 +162,82 @@ func TestMacSameNamesRemainSeparateAndInvalidBattery(t *testing.T) {
 }
 
 func TestWindowsRecords(t *testing.T) {
-	data := []byte(`[{"id":"a","name":"<script>mouse</script>","kind":"mouse","connected":true,"battery":0,"source":"windows-system"},{"id":"b","name":"Keyboard","kind":"keyboard","connected":true,"battery":null},{"id":"c","kind":"keyboard","connected":false,"battery":95},{"id":"d","kind":"audio","connected":true,"battery":50},{"id":"e","kind":"mouse","connected":true,"battery":255}]`)
-	got, err := parseWindows(data)
-	if err != nil || len(got) != 3 {
-		t.Fatalf("parse: %v %+v", err, got)
+	// aa: kind from PnP, battery from WinRT/GATT. bb: WinRT battery missing, PnP
+	// battery fills in, and the WinRT note is preserved. cc: no PnP match at all,
+	// kind falls back to the name. dd: not connected, excluded regardless of other
+	// fields. ee: PnP kind is invalid and the name gives no hint either, excluded.
+	// ff: battery out of range, kept as a device but without a percentage, kind still
+	// resolved from the name. The repeated aa entry checks address-level dedup.
+	winrt := []byte(`[
+		{"address":"aa","name":"Kick75 IO-1","connected":true,"battery":73,"source":"ble-battery"},
+		{"address":"bb","name":"MX Anywhere 3S","connected":true,"battery":null,"source":"","note":"电量服务不可用、读取超时或未获授权"},
+		{"address":"cc","name":"Some Mouse","connected":true,"battery":null,"source":""},
+		{"address":"dd","name":"Keyboard","connected":false,"battery":95,"source":"ble-battery"},
+		{"address":"ee","name":"Mystery Device","connected":true,"battery":40,"source":"ble-battery"},
+		{"address":"ff","name":"<script>mouse</script>","connected":true,"battery":255,"source":"ble-battery"},
+		{"address":"aa","name":"Kick75 IO-1","connected":true,"battery":73,"source":"ble-battery"}
+	]`)
+	pnp := []byte(`[
+		{"address":"AA","kind":"keyboard_mouse","battery":null},
+		{"address":"bb","kind":"mouse","battery":65},
+		{"address":"ee","kind":"audio","battery":null},
+		{"address":"ff","kind":"","battery":null}
+	]`)
+	got, err := mergeWindows(winrt, pnp)
+	if err != nil {
+		t.Fatalf("merge: %v", err)
 	}
-	if got[0].BatteryPercent == nil || *got[0].BatteryPercent != 0 || got[1].BatteryPercent != nil || got[2].BatteryPercent != nil {
-		t.Fatal("invalid/unknown/zero battery semantics")
+	if len(got) != 4 {
+		t.Fatalf("expected 4 devices, got %d: %+v", len(got), got)
 	}
-	if empty, err := parseWindows([]byte(`[]`)); err != nil || empty == nil || len(empty) != 0 {
+	byID := map[string]Device{}
+	for _, d := range got {
+		byID[d.ID] = d
+	}
+	aa := byID[deviceID("windows", "aa")]
+	if aa.Kind != "keyboard_mouse" || aa.BatteryPercent == nil || *aa.BatteryPercent != 73 || aa.BatterySource != "ble-battery" {
+		t.Fatalf("aa: %+v", aa)
+	}
+	bb := byID[deviceID("windows", "bb")]
+	if bb.Kind != "mouse" || bb.BatteryPercent == nil || *bb.BatteryPercent != 65 || bb.BatterySource != "windows-system" || bb.Note != "电量服务不可用、读取超时或未获授权" {
+		t.Fatalf("bb: %+v", bb)
+	}
+	cc := byID[deviceID("windows", "cc")]
+	if cc.Kind != "mouse" || cc.BatteryPercent != nil || cc.Note != "系统未提供电量" {
+		t.Fatalf("cc: %+v", cc)
+	}
+	ff := byID[deviceID("windows", "ff")]
+	if ff.Kind != "mouse" || ff.BatteryPercent != nil || ff.BatterySource != "" || ff.Name != "<script>mouse</script>" {
+		t.Fatalf("ff: %+v", ff)
+	}
+	if _, ok := byID[deviceID("windows", "dd")]; ok {
+		t.Fatal("disconnected device should be excluded")
+	}
+	if _, ok := byID[deviceID("windows", "ee")]; ok {
+		t.Fatal("device with no valid kind should be excluded")
+	}
+
+	// Missing PnP data (a failed or skipped PnP process) degrades kind detection to
+	// the name heuristic but must not fail the whole scan: only "cc" (Some Mouse) and
+	// "ff" (<script>mouse</script>) still resolve a kind from their name alone.
+	got, err = mergeWindows(winrt, nil)
+	if err != nil {
+		t.Fatalf("merge without pnp: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 devices without pnp data, got %d: %+v", len(got), got)
+	}
+
+	// Malformed PnP JSON is treated the same as absent PnP data, not as a hard error.
+	if _, err = mergeWindows(winrt, []byte(`not json`)); err != nil {
+		t.Fatalf("malformed pnp json should not fail the merge: %v", err)
+	}
+
+	if empty, err := mergeWindows([]byte(`[]`), []byte(`[]`)); err != nil || empty == nil || len(empty) != 0 {
 		t.Fatal("empty Windows list")
 	}
-	if _, err := parseWindows([]byte(`not json`)); err == nil {
-		t.Fatal("invalid JSON accepted")
+	if _, err := mergeWindows([]byte(`not json`), nil); err == nil {
+		t.Fatal("invalid WinRT JSON accepted")
 	}
 }
 

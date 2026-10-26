@@ -2,6 +2,17 @@
 
 本文件记录 AgentMate 的用户可见变更。版本号遵循语义化版本，源码默认值见 `internal/version.Version`。
 
+## [0.7.2] - 2026-10-26
+
+### Fixed
+
+- 修复 Windows 蓝牙键鼠电量始终采集失败（日志报 `read Windows Bluetooth devices (PowerShell/WinRT required): exit status 1`）：改为不再依赖会挂起的 WinRT `DeviceInformation.FindAllAsync` AEP 查询，改用可靠的设备接口枚举配合 `BluetoothLEDevice.FromIdAsync` 判断连接状态，并通过标准 GATT 电量服务或 PnP 缓存属性读取电量。
+- 采集脚本拆分为 WinRT 与 PnP 两个独立进程并发执行，避免同一进程内混用两套 API 导致互相拖慢数倍；整体采集耗时由超时失败降至约 13 秒，稳定处于 25 秒超时预算之内。
+
+### Compatibility
+
+- 设备身份改为按蓝牙地址计算，与此前基于 AEP 设备路径的身份不同；由于该功能在 0.7.1 中于 Windows 上从未成功采集过设备，实际上不存在需要迁移的已保存“显示到设备”选择。
+
 ## [0.7.1] - 2026-10-25
 
 - 增加最多四台蓝牙键鼠“显示到设备”选择，私有配置持久化；接通 AGM-C3 v3.0 原子电量同步与旧固件能力兼容。
