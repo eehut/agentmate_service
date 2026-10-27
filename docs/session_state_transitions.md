@@ -70,6 +70,12 @@ stateDiagram-v2
 
 `last_task` 还包含可选的 `turn_id`、结束时间和消息。开始下一轮任务、进入 `ready` 或 `ended` 都不会清除它；下一次被接受的任务结果才会替换它。`thinking` 目前不是合法的输入事件，不能通过上报 `event=thinking` 进入。`UpdateContext` 只更新 context 读数，不改变状态。
 
+### Claude Code 工具授权后的状态延迟
+
+Claude Code 的 `PermissionRequest` 在准备询问工具授权时触发，但原生授权弹窗在用户批准或手动拒绝后没有对应的结果 hook；`PreToolUse` 发生在授权之前，不能用来判断授权已通过。AgentMate 收到授权请求后进入 `permission_required`，并忽略同一次工具调用迟到的 `PreToolUse`，避免过早恢复 `working`。用户批准后，状态通常要等该工具成功执行并发出 `PostToolUse` 才恢复；工具运行较久时，面板和设备会继续显示等待授权。手动拒绝没有对应的结束事件，状态可能要等后续可判别的工具或任务事件才更新。此延迟只影响状态显示，不影响 Claude Code 的授权和工具执行。
+
+这是原生 hook 可观测性的限制，不能靠等待超时准确判断用户是否已授权。AgentMate 的 Claude status-line 只转发上下文占用，也不提供授权结果。若要在批准或拒绝的瞬间准确更新，需要 Claude Code 提供相应事件，或由 AgentMate 接管授权决策流程。参见 [Claude Code hooks 参考](https://code.claude.com/docs/en/hooks) 与 [status-line 数据说明](https://code.claude.com/docs/en/statusline)。
+
 ## 定时与进程检查
 
 - 结果展示从**服务接收** `completed`、`cancelled` 或 `failed` 的时刻开始计时，满 60 秒后转为 `ready`。事件自带的时间戳用于任务结束时间，不会缩短展示窗口。新任务或其他通过守卫的事件可提前改变状态；心跳和 context 更新不会重置计时。
