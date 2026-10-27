@@ -22,6 +22,7 @@ type Payload struct {
 	TranscriptPath   string         `json:"transcript_path"`
 	Message          string         `json:"message"`
 	NotificationType string         `json:"notification_type"`
+	ToolUseID        string         `json:"tool_use_id"`
 	Error            string         `json:"error"`
 	ErrorDetails     string         `json:"error_details"`
 	Reason           string         `json:"reason"`
@@ -197,7 +198,7 @@ func codexCommand(command string) []string {
 }
 
 func baseEvent(name string, p Payload) model.AgentEvent {
-	return model.AgentEvent{Provider: name, SessionID: p.SessionID, CWD: p.CWD, Model: p.Model, SourceHook: p.HookEventName, Message: p.Message, TurnID: p.TurnID}
+	return model.AgentEvent{Provider: name, SessionID: p.SessionID, CWD: p.CWD, Model: p.Model, SourceHook: p.HookEventName, Message: p.Message, ToolUseID: p.ToolUseID, TurnID: p.TurnID}
 }
 
 func mapCommonEvent(name string, p Payload) (model.AgentEvent, bool) {

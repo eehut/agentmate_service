@@ -53,6 +53,29 @@ func TestTaskResultHooks(t *testing.T) {
 	}
 }
 
+func TestToolUseIDPassthrough(t *testing.T) {
+	for _, tc := range []struct {
+		provider, hook string
+	}{
+		{"claude", "PreToolUse"},
+		{"claude", "PostToolUse"},
+		{"codex", "PreToolUse"},
+	} {
+		a, _ := Get(tc.provider)
+		event, ok := a.MapEvent(Payload{SessionID: "s", HookEventName: tc.hook, ToolUseID: "call_42"})
+		if !ok || event.ToolUseID != "call_42" {
+			t.Errorf("%s %s did not carry tool_use_id: %+v, ok=%v", tc.provider, tc.hook, event, ok)
+		}
+	}
+	// Claude 的等待状态由 PermissionRequest / Notification(permission_prompt) 触发，
+	// 关联用的 tool_use_id 来自等待前捕获的 PreToolUse 窗口，这里只验证映射不受影响。
+	claude, _ := Get("claude")
+	event, ok := claude.MapEvent(Payload{SessionID: "s", HookEventName: "Notification", NotificationType: "permission_prompt"})
+	if !ok || event.Event != model.EventPermissionRequired {
+		t.Fatalf("permission notification mapping: %+v, ok=%v", event, ok)
+	}
+}
+
 func TestContextCapabilities(t *testing.T) {
 	codex, _ := Get("codex")
 	claude, _ := Get("claude")

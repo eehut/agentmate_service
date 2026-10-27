@@ -3,6 +3,9 @@
 package service
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"sort"
@@ -180,9 +183,32 @@ func (m *Manager) applyLocked(event model.AgentEvent, key string, now, receivedA
 	}
 	// PreToolUse precedes an approval/input request. Its async delivery cannot
 	// mean that a request has been answered, even before the runtime observer attaches.
+	// tool_use_id refines the check: an ID captured when the wait began is the
+	// reordered pre-prompt event and stays ignored, while a different ID is a new
+	// tool call — the pending prompt was resolved and the agent moved on. Approval
+	// completes via PostToolUse, but a manual denial emits no event at all, so this
+	// is the only hook-side signal that can release the wait in between. Without IDs
+	// on either side the guard keeps its original behavior of ignoring every call.
+	preToolSignature := ""
+	if event.SourceHook == "PreToolUse" {
+		preToolSignature = toolSignature(event.Payload)
+	}
 	if event.Event == model.EventWorking && event.SourceHook == "PreToolUse" &&
 		(s.State == model.StatePermissionRequired || s.State == model.StateWaitingForInput) &&
-		(event.TurnID == "" || event.TurnID == s.LastTurnID) {
+		(event.TurnID == "" || event.TurnID == s.LastTurnID) &&
+		m.runtimeWaits[key] == "" &&
+		shouldIgnorePreToolUse(s.WaitToolIDs, event.ToolUseID, s.WaitToolSignature, preToolSignature) {
+		if event.ToolUseID != "" &&
+			((len(s.WaitToolIDs) == 0 && (s.WaitToolSignature == "" || preToolSignature == s.WaitToolSignature)) ||
+				(s.WaitToolSignature != "" && preToolSignature == s.WaitToolSignature && !containsToolID(s.WaitToolIDs, event.ToolUseID))) {
+			// The wait was captured before any PreToolUse was observed (async reorder).
+			// Adopt a matching ID as the waited-on call. PermissionRequest's tool
+			// signature prevents a late parallel sibling from being mistaken for it.
+			s.WaitToolIDs = append(append([]string(nil), s.WaitToolIDs...), event.ToolUseID)
+			s.RecentToolIDs = appendToolID(s.RecentToolIDs, event.ToolUseID)
+			s.ToolSignatures = withToolSignature(s.ToolSignatures, s.RecentToolIDs, event.ToolUseID, preToolSignature)
+			m.sessions[key] = s
+		}
 		m.logger.Debug("session event ignored", append(sessionAttrs(s), "event", event.Event, "reason", "waiting_pre_tool")...)
 		return s, nil
 	}
@@ -235,10 +261,44 @@ func (m *Manager) applyLocked(event model.AgentEvent, key string, now, receivedA
 	}
 	// Go 允许一次给多个字段赋值，顺序与左侧一一对应。
 	s.LastEventAt, s.LastEvent, s.LastSourceHook = now, event.Event, event.SourceHook
+	if event.Event == model.EventStarted || event.SourceHook == "UserPromptSubmit" || isTaskResult(event.Event) || event.Event == model.EventEnded {
+		s.RecentToolIDs = nil
+		s.ToolSignatures = nil
+	}
+	if event.SourceHook == "PreToolUse" && event.ToolUseID != "" {
+		s.RecentToolIDs = appendToolID(s.RecentToolIDs, event.ToolUseID)
+		s.ToolSignatures = withToolSignature(s.ToolSignatures, s.RecentToolIDs, event.ToolUseID, preToolSignature)
+	} else if event.SourceHook == "PostToolUse" && event.ToolUseID != "" {
+		s.RecentToolIDs = removeToolID(s.RecentToolIDs, event.ToolUseID)
+		s.ToolSignatures = withoutToolSignature(s.ToolSignatures, event.ToolUseID)
+	}
 	compactStart := exists && event.Event == model.EventStarted && event.Payload["source"] == "compact"
 	if event.Event != model.EventHeartbeat && !compactStart {
 		// 心跳只刷新 LastEventAt，不改变当前状态。
 		s.State = stateForEvent(event.Event)
+	}
+	// 进入等待状态时快照尚未完成的 tool_use_id 集合（并行工具调用会连续触发多个
+	// PreToolUse，提示可能对应其中任何一个）；离开等待状态时清空快照。
+	if isWaitState(s.State) {
+		if !isWaitState(oldState) {
+			s.WaitToolSignature = toolSignature(event.Payload)
+			for _, id := range s.RecentToolIDs {
+				if s.WaitToolSignature == "" || s.ToolSignatures[id] == s.WaitToolSignature {
+					s.WaitToolIDs = append(s.WaitToolIDs, id)
+				}
+			}
+		}
+	} else {
+		if isWaitState(oldState) {
+			// A denied tool has no PostToolUse. Once the wait is resolved, its ID
+			// must not be mistaken for an in-flight call at the next prompt.
+			for _, id := range s.WaitToolIDs {
+				s.RecentToolIDs = removeToolID(s.RecentToolIDs, id)
+				s.ToolSignatures = withoutToolSignature(s.ToolSignatures, id)
+			}
+		}
+		s.WaitToolIDs = nil
+		s.WaitToolSignature = ""
 	}
 	if isTaskResult(event.Event) {
 		s.TaskStateAt = receivedAt
@@ -467,6 +527,110 @@ func isTaskState(state string) bool {
 
 func isActiveState(state string) bool {
 	return state == model.StateWorking || state == model.StateThinking || state == model.StateWaitingForInput || state == model.StatePermissionRequired
+}
+
+func isWaitState(state string) bool {
+	return state == model.StatePermissionRequired || state == model.StateWaitingForInput
+}
+
+// isNewToolCall reports whether a PreToolUse tool_use_id proves the agent moved
+// past the calls the current wait was captured for. An unknown ID on either side
+// keeps the conservative behavior of treating the event as a reordered delivery.
+func isNewToolCall(waitIDs []string, id string) bool {
+	if id == "" || len(waitIDs) == 0 {
+		return false
+	}
+	for _, wait := range waitIDs {
+		if wait == id {
+			return false
+		}
+	}
+	return true
+}
+
+func shouldIgnorePreToolUse(waitIDs []string, id, waitSignature, signature string) bool {
+	if waitSignature == "" {
+		return !isNewToolCall(waitIDs, id)
+	}
+	// PermissionRequest identifies the requested tool by name and input, not ID.
+	// Until that call's PreToolUse arrives, another parallel call cannot prove
+	// the prompt was answered. Missing signature data is equally inconclusive.
+	return id == "" || signature == "" || signature == waitSignature ||
+		len(waitIDs) == 0 || containsToolID(waitIDs, id)
+}
+
+func containsToolID(ids []string, id string) bool {
+	for _, current := range ids {
+		if current == id {
+			return true
+		}
+	}
+	return false
+}
+
+func toolSignature(payload map[string]any) string {
+	name, ok := payload["tool_name"].(string)
+	input, hasInput := payload["tool_input"]
+	if !ok || name == "" || !hasInput {
+		return ""
+	}
+	data, err := json.Marshal([]any{name, input})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func withToolSignature(signatures map[string]string, ids []string, id, signature string) map[string]string {
+	next := make(map[string]string, len(ids))
+	for _, key := range ids {
+		if value, ok := signatures[key]; ok {
+			next[key] = value
+		}
+	}
+	next[id] = signature
+	return next
+}
+
+func withoutToolSignature(signatures map[string]string, id string) map[string]string {
+	if len(signatures) == 0 {
+		return nil
+	}
+	next := make(map[string]string, len(signatures))
+	for key, value := range signatures {
+		if key != id {
+			next[key] = value
+		}
+	}
+	if len(next) == 0 {
+		return nil
+	}
+	return next
+}
+
+// appendToolID keeps a bounded rolling window of recent tool_use_ids. It always
+// copies, so snapshots handed out by Snapshot never share a backing array with
+// live session state.
+func appendToolID(ids []string, id string) []string {
+	const maxToolIDs = 16
+	next := make([]string, 0, len(ids)+1)
+	next = append(next, ids...)
+	next = append(next, id)
+	if len(next) > maxToolIDs {
+		next = next[len(next)-maxToolIDs:]
+	}
+	return next
+}
+
+func removeToolID(ids []string, id string) []string {
+	var next []string
+	for _, current := range ids {
+		if current != id {
+			next = append(next, current)
+		}
+	}
+	return next
 }
 
 // stateForEvent 把事件收成会话状态。心跳在 Apply 里被单独处理，不会走到这里改变状态。

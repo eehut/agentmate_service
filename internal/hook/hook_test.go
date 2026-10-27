@@ -83,6 +83,31 @@ func TestPromptHookCarriesResumeProcessIdentitySilently(t *testing.T) {
 	}
 }
 
+func TestRunCarriesToolUseID(t *testing.T) {
+	received := make(chan model.AgentEvent, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var event model.AgentEvent
+		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+			t.Error(err)
+		}
+		received <- event
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+	payload := `{"session_id":"s","cwd":"/project","hook_event_name":"PreToolUse","tool_use_id":"call_42","tool_name":"Bash"}`
+	var stdout, stderr strings.Builder
+	err := run("claude", server.URL, strings.NewReader(payload), &stdout, &stderr, func(string, string) (process.Identity, bool) {
+		return process.Identity{}, false
+	})
+	if err != nil || stdout.Len() != 0 || stderr.Len() != 0 {
+		t.Fatalf("hook failed or produced output: %v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	event := <-received
+	if event.ToolUseID != "call_42" || event.SourceHook != "PreToolUse" || event.Event != model.EventWorking {
+		t.Fatalf("tool_use_id did not survive the hook pipeline: %+v", event)
+	}
+}
+
 func TestRunSendsCodexEventOverUnixSocket(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "run", "agentmate.sock")
 	listener, err := ipc.Listen(path)

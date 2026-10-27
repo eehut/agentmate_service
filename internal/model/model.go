@@ -48,6 +48,7 @@ type AgentEvent struct {
 	Model        string         `json:"model,omitempty"`
 	Message      string         `json:"message,omitempty"`
 	SourceHook   string         `json:"source_hook,omitempty"`
+	ToolUseID    string         `json:"tool_use_id,omitempty"`
 	Payload      map[string]any `json:"payload,omitempty"` // any 是 interface{} 的别名，这里表示任意 JSON 值。
 	TurnID       string         `json:"turn_id,omitempty"`
 	ProcessPID   int            `json:"process_pid,omitempty"`
@@ -97,6 +98,15 @@ type Session struct {
 	TaskSeconds      uint32        `json:"-"`
 	TaskRunningAt    time.Time     `json:"-"`
 	TaskStateAt      time.Time     `json:"-"`
+	// RecentToolIDs 记录尚未收到 PostToolUse 的最近若干 tool_use_id，进入等待状态时
+	// 快照到 WaitToolIDs，用于区分“乱序迟到的同一次调用”和“已越过提示的新调用”。
+	// 仅本机 hook 采集使用，不参与序列化与远程投影。
+	RecentToolIDs []string `json:"-"`
+	WaitToolIDs   []string `json:"-"`
+	// ToolSignatures stores hashes of pending tool names and inputs. PermissionRequest
+	// has no tool_use_id, so its signature identifies late PreToolUse deliveries.
+	ToolSignatures    map[string]string `json:"-"`
+	WaitToolSignature string            `json:"-"`
 }
 
 // Status 是全部会话的汇总，供 /v1/status 返回。

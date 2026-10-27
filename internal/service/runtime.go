@@ -47,6 +47,17 @@ func (m *Manager) UpdateRuntimeState(provider, sessionID, turnID, state string) 
 	}
 	now := m.clock()
 	oldState := s.State
+	if waiting && !isWaitState(oldState) {
+		s.WaitToolIDs = append([]string(nil), s.RecentToolIDs...)
+		s.WaitToolSignature = ""
+	} else if !waiting && isWaitState(oldState) {
+		for _, id := range s.WaitToolIDs {
+			s.RecentToolIDs = removeToolID(s.RecentToolIDs, id)
+			s.ToolSignatures = withoutToolSignature(s.ToolSignatures, id)
+		}
+		s.WaitToolIDs = nil
+		s.WaitToolSignature = ""
+	}
 	s.State, s.LastEventAt, s.LastSourceHook = state, now, "thread/status/changed"
 	s.LastEvent = model.EventWorking
 	if waiting {
