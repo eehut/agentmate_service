@@ -15,9 +15,10 @@ import (
 var ErrNotFound = errors.New("unknown device")
 
 type portPause struct {
-	id     string
-	worker *connection
-	absent bool
+	id         string
+	worker     *connection
+	absent     bool
+	deselected bool
 }
 
 func (p *portPause) finished() bool {
@@ -48,6 +49,8 @@ func (m *Manager) pausedStatus(s Status) Status {
 		if p.finished() {
 			if err := p.error(); err != nil {
 				s.Error = "could not close serial port: " + err.Error()
+			} else if p.deselected {
+				s.Port, s.State = "", "offline"
 			} else {
 				s.State = "released"
 			}
@@ -169,8 +172,9 @@ func (m *Manager) refreshPortPresence() ([]string, bool) {
 	for port, p := range m.paused {
 		pauses[port] = p
 	}
+	selected := append([]string{}, m.ports...)
 	m.mu.Unlock()
-	ports, err := m.present(m.ports)
+	ports, err := m.present(selected)
 	if err != nil {
 		m.logger.Warn("serial presence enumeration failed", "error", err)
 		return nil, false

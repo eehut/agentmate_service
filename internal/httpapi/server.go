@@ -118,6 +118,8 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /v1/sessions/clear-ended", s.clearEndedSessions)
 	mux.HandleFunc("/v1/devices", s.deviceList)
 	mux.HandleFunc("/v1/devices/", s.deviceAction)
+	mux.HandleFunc("GET /v1/serial-ports", s.serialPorts)
+	mux.HandleFunc("PATCH /v1/serial-ports", s.serialPorts)
 	mux.HandleFunc("GET /v1/peripherals", s.peripheralList)
 	mux.HandleFunc("PATCH /v1/peripherals/display", s.peripheralDisplay)
 	if s.access != nil {

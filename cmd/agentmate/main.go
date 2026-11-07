@@ -105,7 +105,7 @@ Daemon options:
  -listen ADDRESS       Web panel (default 127.0.0.1:8765)
  -remote-listen ADDRESS Remote HTTPS (default 0.0.0.0:8766)
  -hook-listen ADDRESS   Windows loopback hooks (default 127.0.0.1:8768)
- -device-ports PORTS    Explicit serial ports; default automatic USB discovery
+ -device-ports PORTS    Selected serial ports; default uses saved selection (none initially)
  -devices-enabled BOOL Enable local devices (default true)
  -session-timeout TIME  Override configured session inactivity timeout (default 5m)
  -log-level LEVEL      debug, info, warn, error

@@ -104,6 +104,8 @@ func assertHistoricalOffline(t *testing.T, m *Manager, ids ...string) {
 
 func TestDiscoverySeparatesSharedPortFromDeviceHistory(t *testing.T) {
 	m, a := releaseManager(t)
+	// Every port used in this discovery scenario is explicitly authorized.
+	m.ports = []string{"test-port", "other-port", "duplicate-port", "unsupported-port"}
 	b := strings.Repeat("b", 32)
 	m.history[b] = deviceRecord{DeviceID: b, State: "offline"}
 	// Historical devices must not consume connection capacity.

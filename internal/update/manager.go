@@ -363,7 +363,9 @@ func (m *Manager) Check(ctx context.Context) (View, error) {
 	return m.snapshotLocked(), err
 }
 func (m *Manager) check(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	// Resolving a release requires four sequential metadata requests. Allow
+	// enough time for a slow but healthy origin while honoring caller cancellation.
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	r, err := m.releases.Latest(ctx, m.osName, m.arch)
 	now := time.Now()

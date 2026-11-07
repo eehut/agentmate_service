@@ -408,6 +408,13 @@
         <section class="block"><div class="block-head"><h2>订阅客户端</h2></div><div class="sheet" id="client-list"><div class="empty">正在读取订阅客户端…</div></div></section>
       </section>
       <section id="devices-view" aria-label="设备与外设" hidden>
+        <section class="block" aria-labelledby="serial-ports-title">
+          <div class="block-head"><h2 id="serial-ports-title">串口管理</h2><span class="mono" id="serial-ports-sync" role="status" aria-live="polite">正在读取</span></div>
+          <p class="quiet">勾选串口后才会扫描设备；未选中的串口不会被打开或探测。取消勾选会停止通信并释放串口，选择会自动保存，重启后保留。</p>
+          <p class="notice" id="serial-ports-notice" role="status" hidden></p>
+          <div class="sheet" id="serial-ports"><div class="empty">正在读取系统串口列表…</div></div>
+          <p class="result" id="serial-ports-result" role="status" aria-live="polite"></p>
+        </section>
         <section class="block" aria-labelledby="peripherals-title">
           <div class="block-head"><h2 id="peripherals-title">蓝牙键盘与鼠标</h2><span class="mono" id="peripherals-sync" role="status" aria-live="polite">等待采集</span></div>
           <p class="quiet">服务所在电脑已连接的蓝牙键盘和鼠标，电量每分钟采集。</p>
@@ -415,8 +422,8 @@
           <div class="sheet" id="peripherals"><div class="empty">正在读取蓝牙外设…</div></div>
         </section>
         <section class="block">
-          <div class="block-head"><h2>已识别设备</h2><span class="mono" id="devices-sync">等待扫描</span></div>
-          <div class="sheet" id="devices"><div class="empty">正在扫描 USB 串口…</div></div>
+          <div class="block-head"><h2>已识别设备</h2><span class="mono" id="devices-sync">等待识别</span></div>
+          <div class="sheet" id="devices"><div class="empty">正在读取设备状态…</div></div>
         </section>
       </section>
       <section id="settings-view" aria-label="服务设置" hidden>
@@ -442,7 +449,7 @@
         </section>
         <section class="block" id="service-update" aria-labelledby="service-update-title" hidden>
           <div class="block-head"><h2 id="service-update-title">服务更新</h2></div>
-          <div class="sheet"><div class="row"><div><h3 id="update-versions">正在读取版本…</h3><p class="quiet" id="update-checked"></p><p class="quiet"><a id="update-notes" target="_blank" rel="noopener noreferrer" hidden>发布说明</a></p><p class="result" id="update-result" role="status" aria-live="polite"></p></div><div class="actions"><button class="btn" id="update-check" type="button">检查更新</button><button class="btn btn-primary" id="update-upgrade" type="button" hidden>升级服务</button></div></div></div>
+          <div class="sheet"><div class="row"><div><h3 id="update-versions">正在读取版本…</h3><p class="quiet" id="update-checked"></p><p class="quiet"><a id="update-notes" target="_blank" rel="noopener noreferrer" hidden>发布说明</a></p><p class="result" id="update-result" role="status" aria-live="polite"></p><p class="quiet" id="update-operation" hidden></p></div><div class="actions"><button class="btn" id="update-check" type="button">检查更新</button><button class="btn btn-primary" id="update-upgrade" type="button" hidden>升级服务</button></div></div></div>
         </section>
         <p class="help" id="settings-unavailable">正在读取本机服务设置…</p>
       </section>
@@ -598,6 +605,9 @@
       const deviceDialog = byId("device-dialog");
       const deviceDialogResult = byId("device-dialog-result");
       let currentDevices = [];
+      let serialPortsSnapshot = null;
+      let serialPortSaving = false;
+      let serialPortsRevision = 0;
       const deviceOperations = new Map();
       const deviceMessages = new Map();
       // Keep file controls outside the device list, which polling rebuilds.
@@ -622,7 +632,7 @@
         currentDevices = devices;
         updateFirmwareControls();
         const root = byId("devices");
-        if (!devices.length) { root.replaceChildren(text("div", "empty", "设备未连接；正在扫描 USB 串口。")); byId("devices-sync").textContent = "未发现设备"; renderChrome(); return; }
+        if (!devices.length) { root.replaceChildren(text("div", "empty", serialPortsSnapshot?.selected_ports?.length ? "设备未连接；等待在已选中的串口识别设备。" : "尚未选择串口，请先在上方勾选允许扫描的串口。")); byId("devices-sync").textContent = "未发现设备"; renderChrome(); return; }
         const cards = [];
         for (const device of devices) {
           const key = device.key || device.device_id;
@@ -708,6 +718,67 @@
         try { const response = await fetch("/v1/devices", {cache:"no-store"}); if (!response.ok) throw new Error(); renderDevices(await response.json()); }
         catch (_) { byId("devices-sync").textContent = "设备状态暂不可用"; }
       }
+      function renderSerialPorts(snapshot) {
+        if (!snapshot || !Array.isArray(snapshot.ports) || !Array.isArray(snapshot.selected_ports)) throw new Error("串口数据无效");
+        serialPortsSnapshot = snapshot;
+        const notice = byId("serial-ports-notice");
+        notice.hidden = !snapshot.error && snapshot.enabled;
+        notice.textContent = snapshot.error || (!snapshot.enabled ? "本节点未启用串口设备管理。" : "");
+        const states = {idle:"未选中，不扫描", waiting:"等待设备连接", probing:"正在识别", online:"已连接", offline:"等待重试", degraded:"等待重试", factory:"产测模式", ejecting:"正在释放串口", released:"串口已释放"};
+        const rows = snapshot.ports.map(port => {
+          const row = text("article", "row", "");
+          const details = text("div", "", "");
+          details.append(text("h3", "mono", port.name));
+          details.append(text("p", "quiet", `${port.present ? "系统串口" : snapshot.error ? "存在状态未知" : "当前未插入"} · ${states[port.state] || port.state}`));
+          if (port.error) details.append(text("p", "quiet", port.error));
+          const label = text("label", "checkbox-label", "");
+          const input = document.createElement("input");
+          input.type = "checkbox"; input.checked = port.selected; input.dataset.serialPort = port.name;
+          input.disabled = serialPortSaving || !snapshot.configurable;
+          label.append(input, document.createTextNode(" 允许扫描"));
+          row.append(details, label); return row;
+        });
+        byId("serial-ports").replaceChildren(...(rows.length ? rows : [text("div", "empty", snapshot.enabled ? "未发现系统串口，插入设备后会自动更新列表。" : "串口管理未启用。")]));
+        byId("serial-ports-sync").textContent = `${snapshot.ports.filter(port => port.present).length} 个可用 · ${snapshot.selected_ports.length} 个已选`;
+        if (!currentDevices.length) renderDevices(currentDevices);
+      }
+      async function refreshSerialPorts() {
+        if (serialPortSaving) return;
+        const revision = serialPortsRevision;
+        try {
+          const response = await fetch("/v1/serial-ports", {cache:"no-store"});
+          if (!response.ok) throw new Error(await response.text());
+          const snapshot = await response.json();
+          if (!serialPortSaving && revision === serialPortsRevision) renderSerialPorts(snapshot);
+        } catch (_) {
+          if (serialPortSaving || revision !== serialPortsRevision) return;
+          byId("serial-ports-sync").textContent = "串口列表暂不可用";
+          byId("serial-ports-notice").hidden = false;
+          byId("serial-ports-notice").textContent = "无法读取最新串口列表，以下可能为上次结果。";
+        }
+      }
+      byId("serial-ports").addEventListener("change", async event => {
+        if (serialPortSaving || !event.target.matches("input[data-serial-port]")) return;
+        const inputs = [...byId("serial-ports").querySelectorAll("input[data-serial-port]")];
+        const selected = inputs.filter(input => input.checked).map(input => input.dataset.serialPort);
+        serialPortSaving = true; serialPortsRevision++;
+        inputs.forEach(input => { input.disabled = true; });
+        byId("serial-ports-result").textContent = "正在保存选择并释放已取消的串口…";
+        try {
+          const response = await fetch("/v1/serial-ports", {method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({selected_ports:selected})});
+          if (!response.ok) throw new Error(await response.text());
+          const snapshot = await response.json();
+          serialPortSaving = false;
+          renderSerialPorts(snapshot);
+          byId("serial-ports-result").textContent = selected.length ? "已保存，仅扫描选中的串口。" : "已保存，所有串口均停止扫描并已释放。";
+        } catch (error) {
+          serialPortSaving = false;
+          if (serialPortsSnapshot) renderSerialPorts(serialPortsSnapshot);
+          await refreshSerialPorts();
+          byId("serial-ports-result").textContent = `操作未完成：${error.message}`;
+        } finally { serialPortSaving = false; }
+        await refreshDevices();
+      });
       let peripheralSaving=false;
       function renderPeripherals(snapshot) {
         if (!snapshot || !Array.isArray(snapshot.devices)) throw new Error("外设数据无效");
@@ -1412,10 +1483,16 @@
         upgrade.hidden = !data.can_upgrade;
         upgrade.disabled = updateBusy || updateWaiting;
         const parts = [];
-        if (phase) parts.push(`${updatePhases[phase] || phase} · ${data.operation.target_version}${data.operation.error ? "：" + data.operation.error : ""}`);
+        const operation = data.operation;
+        const operationMessage = phase ? `${updatePhases[phase] || phase} · ${operation.target_version}${operation.error ? "：" + operation.error : ""}` : "";
+        const history = byId("update-operation");
+        history.hidden = !phase || updateWaiting;
+        const operationTime = operation?.updated_at || operation?.started_at;
+        history.textContent = phase && !updateWaiting ? `上次升级${operationTime ? `（${dateText(operationTime)}）` : ""}：${operationMessage}` : "";
+        if (updateWaiting) parts.push(operationMessage);
         if (data.check_error) parts.push(`检查失败：${data.check_error}`);
         if (data.unsupported_reason) parts.push(`自动升级不可用：${data.unsupported_reason}`);
-        if (!phase && !data.check_error && data.checked_at) parts.push(data.available ? "发现新版本" : "当前已是最新稳定版或更新版本");
+        if (!updateWaiting && !data.check_error && data.checked_at) parts.push(data.available ? "发现新版本" : "当前已是最新稳定版或更新版本");
         byId("update-result").textContent = parts.join("；");
         renderSettingsAvailability(); renderChrome();
       }
@@ -1479,6 +1556,7 @@
           } catch (_) {
             renderUsage(null);
           }
+          await refreshSerialPorts();
           await refreshDevices();
           await refreshPeripherals();
           const runtimeResponse = await fetch("/v1/runtime", {cache:"no-store"});

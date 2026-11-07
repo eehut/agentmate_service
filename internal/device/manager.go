@@ -164,7 +164,7 @@ func New(sessions SessionSource, usage usageSource, logger *slog.Logger, ports [
 	if err != nil {
 		return nil, err
 	}
-	m := &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: ports, byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]deviceRecord{}, sessionKeys: map[string]string{}, nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}
+	m := &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: selectedPorts(ports), byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]deviceRecord{}, sessionKeys: map[string]string{}, nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}
 	m.firmwareReleases = firmware.NewRepositoryClient()
 	m.firmwareChecks = make(map[string]*firmwareCheck)
 	m.upgrades = make(map[string]*upgradeTask)
@@ -331,7 +331,14 @@ func (m *Manager) Run(ctx context.Context) {
 }
 func (m *Manager) scan(ctx context.Context) {
 	present, presenceKnown := m.refreshPortPresence()
-	ports, err := m.discover(m.ports)
+	m.mu.Lock()
+	selected := append([]string{}, m.ports...)
+	m.mu.Unlock()
+	// Empty selection must never fall through to automatic USB discovery.
+	if len(selected) == 0 || !presenceKnown {
+		return
+	}
+	ports, err := m.discover(selected)
 	if err != nil {
 		m.logger.Warn("serial enumeration failed", "error", err)
 		return
@@ -344,6 +351,18 @@ func (m *Manager) scan(ctx context.Context) {
 			continue
 		}
 		m.mu.Lock()
+		// Selection may have changed while enumeration was in progress.
+		if !containsPort(m.ports, port) {
+			m.mu.Unlock()
+			continue
+		}
+		if p := m.paused[port]; p != nil && p.deselected && p.finished() && p.error() == nil {
+			// retryAfter is worker-owned and safe to read only after done closes.
+			if p.worker != nil && m.nextAttempt[port].Before(p.worker.retryAfter) {
+				m.nextAttempt[port] = p.worker.retryAfter
+			}
+			delete(m.paused, port)
+		}
 		_, busy := m.byPort[port]
 		switch {
 		case ctx.Err() != nil:

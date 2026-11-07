@@ -74,6 +74,11 @@ let peripheralState = {devices:[
   {id:'mouse',name:'Mouse',kind:'mouse',connected:true,battery_percent:null,note:'系统未提供电量'}
 ],updated_at:stamp,stale:false,poll_interval_seconds:60};
 let peripheralFailure = false;
+let serialState = {enabled:true,configurable:true,selected_ports:[],ports:[
+  {name:'/dev/cu.agentmate',present:true,selected:false,state:'idle'},
+  {name:'<img src=x onerror=alert(1)>',present:true,selected:false,state:'idle'}
+]};
+let rejectSerial = false, serialGate = null;
 let sessions = [
   {provider:'codex',session_id:'same-id',host_label:'LOCAL',session_short_name:'S1',state:'working',project:'local',last_event_at:stamp,context_usage:{used_percent:0,used_tokens:0,window_tokens:100}},
   {provider:'claude',session_id:'permission',host_label:'LOCAL',state:'permission_required',project:'<img src=x onerror=alert(1)>',last_event_at:stamp,last_message:'<script>unsafe</script>',last_task:{status:'failed',message:'test error',finished_at:stamp}},
@@ -127,6 +132,15 @@ const context = vm.createContext({TextDecoder,document:{title:'',getElementById:
   if (url === '/v1/status') body={total:sessions.length,sessions};
   if (url === '/v1/runtime') body=runtime;
   if (url === '/v1/devices') body=[device];
+  if (url === '/v1/serial-ports') {
+    if (options.method === 'PATCH') {
+      if (serialGate) await serialGate;
+      if (rejectSerial) return {ok:false,status:500,text:async()=> 'could not save serial port selection'};
+      const selected = JSON.parse(options.body).selected_ports;
+      serialState = {...serialState,selected_ports:selected,ports:serialState.ports.map(port=>({...port,selected:selected.includes(port.name),state:selected.includes(port.name)?'waiting':'idle'}))};
+    }
+    body=serialState;
+  }
   if (url === '/v1/peripherals/display') {
     peripheralState={...peripheralState,selected_ids:JSON.parse(options.body).selected_ids};
     return {ok:true,status:200,json:async()=>peripheralState};
@@ -148,6 +162,36 @@ const switchView = async view => { await tabs.fire('click',tabs.children.find(x=
 (async()=>{
   await tick();
   assert.equal(byId('connection-text').textContent, '实时连接');
+  assert.equal(byId('serial-ports').querySelectorAll('input[data-serial-port]').length,2);
+  assert.equal(byId('serial-ports').querySelectorAll('img').length,0,'serial port names are text');
+  const serialWrites=()=>requests.filter(x=>x.url==='/v1/serial-ports' && x.options.method==='PATCH');
+  assert.equal(serialWrites().length,0,'listing serial ports must not auto-select');
+  let serialInputs=byId('serial-ports').querySelectorAll('input[data-serial-port]');
+  assert.equal(serialInputs[0].checked,false,'no port is selected by default');
+  serialInputs[0].checked=true;
+  let releaseSerial;
+  serialGate=new Promise(resolve=>{releaseSerial=resolve;});
+  const selection=byId('serial-ports').fire('change',serialInputs[0]);
+  assert.equal(serialInputs[0].disabled,true,'disable selection while a save is pending');
+  await byId('serial-ports').fire('change',serialInputs[0]);
+  assert.equal(serialWrites().length,1,'ignore duplicate changes during a pending save');
+  await intervals[1]();
+  assert.equal(byId('serial-ports').querySelectorAll('input[data-serial-port]')[0],serialInputs[0],'polling must preserve pending serial choices');
+  releaseSerial();await selection;serialGate=null;
+  assert.deepEqual(JSON.parse(serialWrites()[0].options.body),{selected_ports:['/dev/cu.agentmate']});
+  serialInputs=byId('serial-ports').querySelectorAll('input[data-serial-port]');
+  assert.equal(serialInputs[0].checked,true);
+  assert.equal(serialInputs[0].disabled,false,'allow editing after saving');
+  assert.match(byId('serial-ports-result').textContent,/仅扫描选中/);
+  rejectSerial=true;serialInputs[0].checked=false;
+  await byId('serial-ports').fire('change',serialInputs[0]);
+  assert.match(byId('serial-ports-result').textContent,/could not save/);
+  serialInputs=byId('serial-ports').querySelectorAll('input[data-serial-port]');
+  assert.equal(serialInputs[0].checked,true,'failed save restores the active selection');
+  rejectSerial=false;serialInputs[0].checked=false;
+  await byId('serial-ports').fire('change',serialInputs[0]);
+  assert.deepEqual(JSON.parse(serialWrites().at(-1).options.body),{selected_ports:[]});
+  assert.match(byId('serial-ports-result').textContent,/所有串口均停止扫描并已释放/);
   assert.equal(byId('sessions').children.length,4);
   assert.equal(byId('peripherals').children.length,2);
   assert.match(byId('peripherals').textContent,/0%/,'zero battery must be displayed');

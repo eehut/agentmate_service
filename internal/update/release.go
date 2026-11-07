@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 const Repository = "https://git.eehut.com/agentmate/agentmate_release"
@@ -36,7 +37,9 @@ type RepositoryClient struct {
 }
 
 func NewRepositoryClient() *RepositoryClient {
-	return &RepositoryClient{Origin: "https://git.eehut.com", Client: &http.Client{CheckRedirect: func(r *http.Request, via []*http.Request) error {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.TLSHandshakeTimeout = 20 * time.Second
+	return &RepositoryClient{Origin: "https://git.eehut.com", Client: &http.Client{Transport: transport, CheckRedirect: func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 5 || r.URL.Scheme != "https" || r.URL.Host != via[0].URL.Host {
 			return fmt.Errorf("untrusted release redirect")
 		}
