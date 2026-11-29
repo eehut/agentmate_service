@@ -546,3 +546,22 @@ func TestSessionShortNamesStableAcrossProviders(t *testing.T) {
 		t.Fatal(a, b, again)
 	}
 }
+
+func TestAgyLifecycleAndContextRejection(t *testing.T) {
+	m := NewManager(time.Minute, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if _, err := m.Apply(model.AgentEvent{Provider: "agy", SessionID: "conv-1", Event: model.EventStarted, SourceHook: "SessionStart", CWD: "/tmp/proj"}); err != nil {
+		t.Fatal(err)
+	}
+	if m.UpdateContext("agy", "conv-1", &model.ContextUsage{UsedPercent: 10, UsedTokens: 10, WindowTokens: 100}) {
+		t.Fatal("UpdateContext should reject providers without context support")
+	}
+	if s, err := m.Apply(model.AgentEvent{Provider: "agy", SessionID: "conv-1", Event: model.EventWorking, SourceHook: "PreInvocation"}); err != nil || s.State != model.StateWorking {
+		t.Fatalf("PreInvocation state = %+v, err=%v", s, err)
+	}
+	if s, err := m.Apply(model.AgentEvent{Provider: "agy", SessionID: "conv-1", Event: model.EventCancelled, SourceHook: "Stop"}); err != nil || s.State != model.StateTaskCanceled || s.LastTask == nil || s.LastTask.Status != model.EventCancelled {
+		t.Fatalf("Stop cancel state = %+v, err=%v", s, err)
+	}
+	if s, err := m.Apply(model.AgentEvent{Provider: "agy", SessionID: "conv-1", Event: model.EventWorking, SourceHook: "PreInvocation"}); err != nil || s.State != model.StateWorking {
+		t.Fatalf("next turn PreInvocation state = %+v, err=%v", s, err)
+	}
+}

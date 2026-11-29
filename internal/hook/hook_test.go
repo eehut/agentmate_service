@@ -160,3 +160,52 @@ func TestEndpointFromEnvUsesSocketUnlessOverridden(t *testing.T) {
 		t.Fatalf("explicit endpoint was ignored: %q", got)
 	}
 }
+
+func TestRunAgyCamelCasePayloadAndJSONStdout(t *testing.T) {
+	received := make(chan model.AgentEvent, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var event model.AgentEvent
+		if err := json.NewDecoder(r.Body).Decode(&event); err != nil {
+			t.Error(err)
+		}
+		received <- event
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer server.Close()
+
+	payload := `{"conversationId":"conv-9","hookEventName":"SessionStart","cwd":"/tmp/agy-proj","modelName":"gemini-3-pro"}`
+	var stdout, stderr strings.Builder
+	err := run("agy", server.URL, strings.NewReader(payload), &stdout, &stderr, func(provider, cwd string) (process.Identity, bool) {
+		if provider != "agy" || cwd != "/tmp/agy-proj" {
+			t.Fatalf("unexpected discovery: %s %s", provider, cwd)
+		}
+		return process.Identity{PID: 789, Start: "agy-start"}, true
+	})
+	if err != nil || stdout.String() != "{}\n" || stderr.Len() != 0 {
+		t.Fatalf("agy hook failed: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+	ev := <-received
+	if ev.Provider != "agy" || ev.SessionID != "conv-9" || ev.Event != model.EventStarted ||
+		ev.CWD != "/tmp/agy-proj" || ev.Model != "gemini-3-pro" || ev.ProcessPID != 789 || ev.ProcessStart != "agy-start" {
+		t.Fatalf("unexpected agy event: %+v", ev)
+	}
+}
+
+func TestRunAgyWritesEmptyJSONStdoutOnUnknownEventOrDaemonError(t *testing.T) {
+	var stdout, stderr strings.Builder
+	err := run("agy", "http://127.0.0.1:1", strings.NewReader(`{"conversationId":"c1","hookEventName":"UnknownEvent"}`), &stdout, &stderr, func(string, string) (process.Identity, bool) {
+		return process.Identity{}, false
+	})
+	if err != nil || stdout.String() != "{}\n" {
+		t.Fatalf("unknown AGY event should still emit {} on stdout: err=%v stdout=%q", err, stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	err = run("agy", "http://127.0.0.1:1", strings.NewReader(`{"conversationId":"c1","hookEventName":"Stop","terminationReason":"USER_CANCELED"}`), &stdout, &stderr, func(string, string) (process.Identity, bool) {
+		return process.Identity{}, false
+	})
+	if err != nil || stdout.String() != "{}\n" || !strings.Contains(stderr.String(), "daemon unavailable") {
+		t.Fatalf("daemon error should remain non-fatal and emit {}: err=%v stdout=%q stderr=%q", err, stdout.String(), stderr.String())
+	}
+}

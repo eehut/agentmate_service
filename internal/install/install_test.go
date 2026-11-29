@@ -221,3 +221,73 @@ func TestConfigureHooksReplaceReplacesJSONAndRemovesInlineCodexHooks(t *testing.
 		t.Fatalf("TOML backup did not preserve original bytes: %q err=%v", backup, err)
 	}
 }
+
+func TestConfigureAgyHooksMergesAndReplacesNamedGroups(t *testing.T) {
+	home := t.TempDir()
+	hooksDir := filepath.Join(home, ".gemini", "config")
+	if err := os.MkdirAll(hooksDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	hooksPath := filepath.Join(hooksDir, "hooks.json")
+	original := []byte(`{"lint-checker":{"PostToolUse":[{"matcher":"run_command","hooks":[{"type":"command","command":"./lint.sh"}]}]}}`)
+	if err := os.WriteFile(hooksPath, original, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	lookPath := func(name string) (string, error) {
+		if name == "agy" {
+			return "/usr/local/bin/agy", nil
+		}
+		return "", errors.New("not found")
+	}
+	executable := filepath.Join(home, ".agentmate", "bin", "agentmate")
+	var output strings.Builder
+	if err := ConfigureProviders(home, lookPath, executable, &output, false, []string{"agy"}); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var merged map[string]any
+	if err := json.Unmarshal(data, &merged); err != nil {
+		t.Fatal(err)
+	}
+	if merged["lint-checker"] == nil {
+		t.Fatalf("existing user hook group was lost during merge: %#v", merged)
+	}
+	group, ok := merged["agentmate"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing agentmate hook group: %#v", merged)
+	}
+	if group["SessionStart"] == nil || group["PreInvocation"] == nil || group["PostToolUse"] == nil || group["PostInvocation"] == nil || group["Stop"] == nil {
+		t.Fatalf("incomplete agentmate AGY hooks: %#v", group)
+	}
+	if _, hasPreTool := group["PreToolUse"]; hasPreTool {
+		t.Fatalf("PreToolUse must not be installed for AGY: %#v", group)
+	}
+
+	// Replace mode should drop other groups while keeping a timestamped backup.
+	if err := ConfigureProviders(home, lookPath, executable, &output, true, []string{"agy"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err = os.ReadFile(hooksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replaced map[string]any
+	if err := json.Unmarshal(data, &replaced); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := replaced["lint-checker"]; exists {
+		t.Fatalf("replace mode did not replace existing AGY hooks: %#v", replaced)
+	}
+	if replaced["agentmate"] == nil {
+		t.Fatalf("agentmate group missing after replace: %#v", replaced)
+	}
+	matches, err := filepath.Glob(hooksPath + ".agentmate-*.bak")
+	if err != nil || len(matches) < 1 {
+		t.Fatalf("expected backup for AGY hooks.json, matches=%v err=%v", matches, err)
+	}
+}

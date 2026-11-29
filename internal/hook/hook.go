@@ -41,6 +41,14 @@ func run(provider, endpoint string, input io.Reader, output io.Writer, errOut io
 	if !found {
 		return fmt.Errorf("unknown provider %q", provider)
 	}
+	var p Payload
+	if responder, ok := a.(adapter.HookResponseAdapter); ok && output != nil {
+		defer func() {
+			if reply := responder.HookResponse(p); len(reply) > 0 {
+				_, _ = output.Write(reply)
+			}
+		}()
+	}
 	// LimitReader 最多读 1 MiB，防止异常输入把进程撑满。
 	data, err := io.ReadAll(io.LimitReader(input, 1<<20))
 	if err != nil {
@@ -53,11 +61,13 @@ func run(provider, endpoint string, input io.Reader, output io.Writer, errOut io
 		// %w 包装底层错误。调用方可以用 errors.Is / errors.Unwrap 取出原始错误。
 		return fmt.Errorf("invalid hook JSON: %w", err)
 	}
-	var p Payload
 	if err := json.Unmarshal(data, &p); err != nil {
 		return err
 	}
 	p.Raw = raw
+	if normalizer, ok := a.(adapter.PayloadNormalizer); ok {
+		p = normalizer.NormalizePayload(p)
+	}
 	if p.SessionID == "" || p.HookEventName == "" {
 		return fmt.Errorf("hook payload requires session_id and hook_event_name")
 	}

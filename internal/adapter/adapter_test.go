@@ -79,7 +79,8 @@ func TestToolUseIDPassthrough(t *testing.T) {
 func TestContextCapabilities(t *testing.T) {
 	codex, _ := Get("codex")
 	claude, _ := Get("claude")
-	if !codex.IsContextSupported() || !claude.IsContextSupported() {
+	agy, ok := Get("agy")
+	if !ok || !codex.IsContextSupported() || !claude.IsContextSupported() || agy.IsContextSupported() {
 		t.Fatal("incorrect context capabilities")
 	}
 }
@@ -141,5 +142,123 @@ func TestCodexRuntimeWaitingStatus(t *testing.T) {
 	claude, _ := Get("claude")
 	if _, ok := claude.(RuntimeStatusAdapter); ok {
 		t.Fatal("Codex runtime behavior leaked to Claude")
+	}
+}
+
+func TestAgyAdapterMappingAndConfig(t *testing.T) {
+	a, ok := Get("agy")
+	if !ok {
+		t.Fatal("missing agy adapter")
+	}
+	if a.DisplayName() != "Antigravity" || a.CLIName() != "agy" || a.LegacyTOMLPath("/home/u") != "" {
+		t.Fatalf("unexpected agy metadata: display=%q cli=%q", a.DisplayName(), a.CLIName())
+	}
+	if got := a.ConfigPath("/home/u"); got != "/home/u/.gemini/config/hooks.json" {
+		t.Fatalf("agy config path = %q", got)
+	}
+	if _, ok := a.(RuntimeStatusAdapter); ok {
+		t.Fatal("Codex runtime behavior leaked to AGY")
+	}
+	if _, ok := a.(SessionResumeAdapter); ok {
+		t.Fatal("Codex resume behavior leaked to AGY")
+	}
+	responder, ok := a.(HookResponseAdapter)
+	if !ok || string(responder.HookResponse(Payload{})) != "{}\n" {
+		t.Fatalf("unexpected agy hook response: ok=%v", ok)
+	}
+
+	// Hooks must live under top-level "agentmate" and omit PreToolUse so permission
+	// decisions are never altered.
+	hooks := a.Hooks("/tmp/agentmate")
+	group, ok := hooks["agentmate"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing agentmate hook group: %#v", hooks)
+	}
+	for _, ev := range []string{"SessionStart", "PreInvocation", "PostToolUse", "PostInvocation", "Stop"} {
+		if _, exists := group[ev]; !exists {
+			t.Errorf("agy hooks missing %s", ev)
+		}
+	}
+	if _, exists := group["PreToolUse"]; exists {
+		t.Fatal("agy hooks must not register PreToolUse")
+	}
+	postTools := group["PostToolUse"].([]any)
+	if postTools[0].(map[string]any)["matcher"] != "*" {
+		t.Fatalf("unexpected PostToolUse matcher: %#v", postTools)
+	}
+
+	// Verify camelCase payload normalization and event mapping.
+	cases := []struct {
+		name      string
+		raw       map[string]any
+		wantEvent string
+		wantMsg   string
+		wantCWD   string
+		wantTool  string
+		wantModel string
+	}{
+		{
+			name:      "SessionStart workspace fallback",
+			raw:       map[string]any{"conversationId": "c1", "hookEventName": "SessionStart", "workspacePaths": []any{"/repo"}, "modelName": "auto"},
+			wantEvent: model.EventStarted,
+			wantCWD:   "/repo",
+			wantModel: "auto",
+		},
+		{
+			name:      "PreInvocation",
+			raw:       map[string]any{"conversationId": "c1", "hookEventName": "PreInvocation", "cwd": "/repo/sub"},
+			wantEvent: model.EventWorking,
+			wantCWD:   "/repo/sub",
+		},
+		{
+			name:      "PostToolUse",
+			raw:       map[string]any{"conversationId": "c1", "hookEventName": "PostToolUse", "cwd": "/repo", "toolCall": map[string]any{"id": "toolu_7", "name": "run_command"}},
+			wantEvent: model.EventWorking,
+			wantCWD:   "/repo",
+			wantTool:  "toolu_7",
+		},
+		{
+			name:      "PostInvocation",
+			raw:       map[string]any{"conversationId": "c1", "hookEventName": "PostInvocation", "cwd": "/repo"},
+			wantEvent: model.EventWorking,
+			wantCWD:   "/repo",
+		},
+		{
+			name:      "Stop normal",
+			raw:       map[string]any{"conversationId": "c1", "hookEventName": "Stop", "terminationReason": "NO_TOOL_CALL"},
+			wantEvent: model.EventCompleted,
+		},
+		{
+			name:      "Stop canceled",
+			raw:       map[string]any{"conversationId": "c1", "hookEventName": "Stop", "terminationReason": "USER_CANCELED"},
+			wantEvent: model.EventCancelled,
+		},
+		{
+			name:      "Stop error with message",
+			raw:       map[string]any{"conversationId": "c1", "hookEventName": "Stop", "terminationReason": "ERROR", "error": "rate limit"},
+			wantEvent: model.EventFailed,
+			wantMsg:   "rate limit",
+		},
+		{
+			name:      "Stop budget exceeded without error text",
+			raw:       map[string]any{"conversationId": "c1", "hookEventName": "Stop", "terminationReason": "MAX_TOKEN_BUDGET_EXCEEDED"},
+			wantEvent: model.EventFailed,
+			wantMsg:   "MAX_TOKEN_BUDGET_EXCEEDED",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ev, ok := a.MapEvent(Payload{Raw: tc.raw})
+			if !ok {
+				t.Fatalf("event not mapped: %#v", tc.raw)
+			}
+			if ev.Provider != "agy" || ev.SessionID != "c1" || ev.Event != tc.wantEvent ||
+				ev.Message != tc.wantMsg || ev.CWD != tc.wantCWD || ev.ToolUseID != tc.wantTool || ev.Model != tc.wantModel {
+				t.Fatalf("unexpected mapped event: %+v", ev)
+			}
+		})
+	}
+	if _, ok := a.MapEvent(Payload{Raw: map[string]any{"conversationId": "c1", "hookEventName": "Unknown"}}); ok {
+		t.Fatal("unknown AGY event should be ignored")
 	}
 }

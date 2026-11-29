@@ -4,6 +4,19 @@
 
 ## Unreleased
 
+## [0.8.0] - 2026-11-30
+
+### Added
+
+- 新增 **Antigravity (`agy`)** Provider 支持：通过 `~/.gemini/config/hooks.json` 的具名 `"agentmate"` hook 组采集 `SessionStart`、`PreInvocation`、`PostToolUse`、`PostInvocation` 与 `Stop` 生命周期事件，并将驼峰载荷归一化为统一会话状态。
+- `Stop` 事件根据 `terminationReason` 与 `error` 准确区分任务完成（`completed`）、用户取消（`cancelled`）与失败（`failed`）；不注册 `PreToolUse`，避免干扰 AGY 原生权限审批。
+- 安装与配置流程支持检测 `agy` 并安全合并或替换 `~/.gemini/config/hooks.json`；Web 面板新增 Antigravity 图标与名称显示，ESP32 设备协议 2 同步 `agy` 会话。
+
+### Compatibility
+
+- AGY hook 按协议在 stdout 返回 `{}`；Codex 与 Claude Code 仍保持零 stdout 输出。
+- AGY 暂不上报上下文窗口占用、独立权限审批等待与 `SessionEnd` 事件；`agy` CLI 会话通过进程存活检测收尾，设备投影中上下文四字段发送空值。
+
 ## [0.7.3] - 2026-11-07
 
 ### Added

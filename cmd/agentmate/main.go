@@ -94,10 +94,10 @@ func main() {
 func printUsage(output *os.File) {
 	fmt.Fprintln(output, `AgentMate — local hooks, remote sources and USB devices
 Usage: agentmate [daemon] [options]
-       agentmate install [--skip-hooks] [--providers codex,claude] [--replace-hooks]
-       agentmate configure-hooks [--providers codex,claude] [--replace-hooks]
+       agentmate install [--skip-hooks] [--providers codex,claude,agy] [--replace-hooks]
+       agentmate configure-hooks [--providers codex,claude,agy] [--replace-hooks]
        agentmate configure-service
-       agentmate hook --provider codex|claude [--endpoint URL]
+       agentmate hook --provider codex|claude|agy [--endpoint URL]
        agentmate statusline [--original command]
        agentmate version
 Daemon options:

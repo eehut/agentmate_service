@@ -71,6 +71,21 @@ func TestDirectoryChangeIncrementsRevision(t *testing.T) {
 	}
 }
 
+func TestAgySessionProjectionOmitsUnsupportedContext(t *testing.T) {
+	s := model.Session{Provider: "agy", SessionID: "conv-1", State: model.StateWorking, CWD: "/tmp/demo", HostLabel: "LOCAL", SessionShortName: "S3"}
+	got := selected(model.Status{Sessions: []model.Session{s}}, 8)
+	if len(got) != 1 || got[0].Provider != "agy" {
+		t.Fatalf("agy session was not selected for device projection: %+v", got)
+	}
+	cmd := sessionCommand("epoch", projected{key: "k1", revision: 1, payload: sessionPayload(s), session: s}, time.Now())
+	fields := strings.Split(strings.TrimPrefix(cmd, "AT+SESSION="), ",")
+	if len(fields) != 15 || fields[3] != "agy" || fields[4] != model.StateWorking ||
+		fields[8] != "" || fields[9] != "" || fields[10] != "" || fields[11] != "" ||
+		fields[12] != "demo" || fields[13] != "LOCAL" || fields[14] != "S3" {
+		t.Fatalf("unexpected AGY AT+SESSION fields: %v", fields)
+	}
+}
+
 func TestATLineBoundaries(t *testing.T) {
 	for _, n := range []int{510, 511} {
 		p := &fakePort{answer: func(string) string { return "OK\r\n" }}

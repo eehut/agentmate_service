@@ -373,7 +373,8 @@ func (m *Manager) Snapshot() model.Status {
 // UpdateContext accepts only provider-reported usage. A nil value invalidates
 // the last reading, for example immediately after compaction.
 func (m *Manager) UpdateContext(provider, sessionID string, usage *model.ContextUsage) bool {
-	if provider != "codex" && provider != "claude" || sessionID == "" {
+	a, known := adapter.Get(provider)
+	if !known || !a.IsContextSupported() || sessionID == "" {
 		return false
 	}
 	if usage != nil && (usage.WindowTokens <= 0 || usage.UsedTokens < 0 ||

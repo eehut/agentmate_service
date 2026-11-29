@@ -57,7 +57,25 @@ type SessionResumeAdapter interface {
 	IsResumeEvent(model.AgentEvent) bool
 }
 
-var adapters = []Adapter{CodexAdapter{}, ClaudeAdapter{}}
+// PayloadNormalizer lets a provider map provider-specific raw JSON keys
+// (such as camelCase protojson fields) onto the shared Payload fields.
+type PayloadNormalizer interface {
+	NormalizePayload(Payload) Payload
+}
+
+// HookResponseAdapter is optional for providers whose hook protocol expects a
+// JSON response on stdout. Providers without this interface receive no stdout.
+type HookResponseAdapter interface {
+	HookResponse(Payload) []byte
+}
+
+// HookConfigMerger lets a provider customize how its Hooks() map is merged
+// into or replaces entries in its JSON configuration file.
+type HookConfigMerger interface {
+	MergeHookConfig(root, additions map[string]any, replaceHooks bool)
+}
+
+var adapters = []Adapter{CodexAdapter{}, ClaudeAdapter{}, AgyAdapter{}}
 
 func All() []Adapter { return append([]Adapter(nil), adapters...) }
 
@@ -185,6 +203,139 @@ func (ClaudeAdapter) Hooks(executable string) map[string]any {
 	})
 }
 
+type AgyAdapter struct{}
+
+func (AgyAdapter) Name() string             { return "agy" }
+func (AgyAdapter) DisplayName() string      { return "Antigravity" }
+func (AgyAdapter) CLIName() string          { return "agy" }
+func (AgyAdapter) IsContextSupported() bool { return false }
+func (AgyAdapter) ConfigPath(home string) string {
+	return filepath.Join(home, ".gemini", "config", "hooks.json")
+}
+func (AgyAdapter) LegacyTOMLPath(string) string { return "" }
+
+func (AgyAdapter) NormalizePayload(p Payload) Payload {
+	if len(p.Raw) == 0 {
+		return p
+	}
+	if p.SessionID == "" {
+		p.SessionID = rawString(p.Raw, "conversationId")
+	}
+	if p.HookEventName == "" {
+		p.HookEventName = rawString(p.Raw, "hookEventName")
+	}
+	if p.CWD == "" {
+		p.CWD = rawString(p.Raw, "cwd")
+		if p.CWD == "" {
+			if paths, ok := p.Raw["workspacePaths"].([]any); ok {
+				for _, item := range paths {
+					if s, ok := item.(string); ok && s != "" {
+						p.CWD = s
+						break
+					}
+				}
+			}
+		}
+	}
+	if p.Model == "" {
+		p.Model = rawString(p.Raw, "modelName")
+	}
+	if p.TranscriptPath == "" {
+		p.TranscriptPath = rawString(p.Raw, "transcriptPath")
+	}
+	if p.Error == "" {
+		p.Error = rawString(p.Raw, "error")
+	}
+	if p.Reason == "" {
+		p.Reason = rawString(p.Raw, "terminationReason")
+	}
+	if p.ToolUseID == "" {
+		if call, ok := p.Raw["toolCall"].(map[string]any); ok {
+			p.ToolUseID = rawString(call, "id")
+		}
+	}
+	return p
+}
+
+func (a AgyAdapter) MapEvent(p Payload) (model.AgentEvent, bool) {
+	p = a.NormalizePayload(p)
+	e := baseEvent("agy", p)
+	switch p.HookEventName {
+	case "SessionStart":
+		e.Event = model.EventStarted
+	case "PreInvocation", "PostInvocation", "PreToolUse", "PostToolUse":
+		e.Event = model.EventWorking
+	case "Stop":
+		switch p.Reason {
+		case "USER_CANCELED":
+			e.Event = model.EventCancelled
+		case "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED", "TERMINAL_CUSTOM_HOOK":
+			e.Event = model.EventFailed
+			if p.Error != "" {
+				e.Message = p.Error
+			} else {
+				e.Message = p.Reason
+			}
+		default:
+			if p.Error != "" {
+				e.Event, e.Message = model.EventFailed, p.Error
+			} else {
+				e.Event = model.EventCompleted
+			}
+		}
+	default:
+		return e, false
+	}
+	return e, true
+}
+
+func (AgyAdapter) HookResponse(Payload) []byte { return []byte("{}\n") }
+
+func (AgyAdapter) IsCLI(command string) bool {
+	fields := strings.Fields(command)
+	if len(fields) == 0 {
+		return false
+	}
+	name := filepath.Base(fields[0])
+	return name == "agy" || name == "agy.exe"
+}
+
+func (AgyAdapter) IsProcessBoundary(string) bool { return false }
+
+func (AgyAdapter) Hooks(executable string) map[string]any {
+	command := hookCommand(executable, "agy")
+	entry := func() map[string]any {
+		return map[string]any{"type": "command", "command": command, "timeout": 2}
+	}
+	// PreToolUse is intentionally omitted because AGY requires an explicit
+	// permission decision ("allow"/"deny"/"ask"/"force_ask") on stdout.
+	return map[string]any{
+		"agentmate": map[string]any{
+			"SessionStart":   []any{entry()},
+			"PreInvocation":  []any{entry()},
+			"PostToolUse":    []any{map[string]any{"matcher": "*", "hooks": []any{entry()}}},
+			"PostInvocation": []any{entry()},
+			"Stop":           []any{entry()},
+		},
+	}
+}
+
+func (AgyAdapter) MergeHookConfig(root, additions map[string]any, replaceHooks bool) {
+	if replaceHooks {
+		for k := range root {
+			delete(root, k)
+		}
+	}
+	for k, v := range additions {
+		root[k] = v
+	}
+}
+
+func rawString(raw map[string]any, key string) string {
+	s, _ := raw[key].(string)
+	return s
+}
+
 func codexCommand(command string) []string {
 	fields := strings.Fields(command)
 	if len(fields) == 0 {
@@ -220,11 +371,15 @@ func mapCommonEvent(name string, p Payload) (model.AgentEvent, bool) {
 	return e, true
 }
 
-func hookConfig(executable, name string, events map[string]bool) map[string]any {
-	command := fmt.Sprintf("%s hook --provider %s", shellQuote(executable), name)
+func hookCommand(executable, name string) string {
 	if runtime.GOOS == "windows" {
-		command = commandline.Invoke(executable, "hook", "--provider", name)
+		return commandline.Invoke(executable, "hook", "--provider", name)
 	}
+	return fmt.Sprintf("%s hook --provider %s", shellQuote(executable), name)
+}
+
+func hookConfig(executable, name string, events map[string]bool) map[string]any {
+	command := hookCommand(executable, name)
 	hooks := make(map[string]any, len(events))
 	for event, async := range events {
 		entry := map[string]any{"type": "command", "command": command, "timeout": 2}

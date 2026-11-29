@@ -81,6 +81,21 @@ func TestClaudeCLIIdentification(t *testing.T) {
 	}
 }
 
+func TestAgyCLIIdentification(t *testing.T) {
+	for command, want := range map[string]bool{
+		"/usr/local/bin/agy":        true,
+		"agy":                       true,
+		"/opt/bin/agy -p fix tests": true,
+		"agy.exe":                   true,
+		"/bin/sh -c '/opt/agentmate hook --provider agy'": false,
+		"agentmate hook --provider agy":                   false,
+	} {
+		if got := (adapter.AgyAdapter{}).IsCLI(command); got != want {
+			t.Errorf("isAgy(%q) = %v, want %v", command, got, want)
+		}
+	}
+}
+
 func TestUniqueRootCollapsesWrapperAndNativeCLI(t *testing.T) {
 	got, ok := uniqueRoot([]candidate{
 		{Identity: Identity{PID: 100, Start: "node"}, Parent: 1},

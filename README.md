@@ -1,8 +1,8 @@
 # AgentMate
 
-AgentMate 是一个本地 Go 守护进程，收集 Codex 与 Claude Code 的生命周期 hook，并汇总 agent 会话状态。同一个服务可订阅 WSL 或远程节点，并将本地与多个远程来源的会话汇总到本机 USB 设备。
+AgentMate 是一个本地 Go 守护进程，收集 Codex、Claude Code 与 Antigravity (`agy`) 的生命周期 hook，并汇总 agent 会话状态。同一个服务可订阅 WSL 或远程节点，并将本地与多个远程来源的会话汇总到本机 USB 设备。
 
-Provider 行为集中在 `internal/adapter`：`CodexAdapter` 与 `ClaudeAdapter` 实现同一套 `Adapter` 接口，负责 hook 映射、hook 配置、CLI 检测与进程边界。Hook 运行器、安装器与进程发现均通过 adapter 注册表工作；daemon 接收规范化后的 `AgentEvent`。要新增 provider，实现该接口并在该包的 registry 中注册到 `adapter.All()` / `adapter.Get()`。Provider 特有的 payload 字段可从 `Payload.Raw` 读取。
+Provider 行为集中在 `internal/adapter`：`CodexAdapter`、`ClaudeAdapter` 与 `AgyAdapter` 实现同一套 `Adapter` 接口，负责 hook 映射、hook 配置、CLI 检测与进程边界（以及可选的载荷归一化、hook 响应与配置合并）。Hook 运行器、安装器与进程发现均通过 adapter 注册表工作；daemon 接收规范化后的 `AgentEvent`。要新增 provider，实现该接口并在该包的 registry 中注册到 `adapter.All()` / `adapter.Get()`。Provider 特有的 payload 字段可从 `Payload.Raw` 读取。
 
 ## 构建
 
@@ -35,7 +35,7 @@ go build -buildvcs=false -ldflags "-X agentmate/internal/version.Version=1.2.3" 
 ./install.sh --replace-hooks
 ```
 
-该选项会替换 Claude Code 与 Codex JSON 配置中的整个 `hooks` 对象，并移除 `~/.codex/config.toml` 中的 inline hook。其他设置会保留。每个被修改的配置文件在变更前都会备份为 `*.agentmate-TIMESTAMP.bak`。不使用该选项时，JSON hook 会合并；若 Codex 已存在 inline hook 配置，安装会中止并提示手动合并。
+该选项会替换 Claude Code 与 Codex JSON 配置中的整个 `hooks` 对象，移除 `~/.codex/config.toml` 中的 inline hook，并替换 `~/.gemini/config/hooks.json` 中的现有 hook 组。其他设置会保留。每个被修改的配置文件在变更前都会备份为 `*.agentmate-TIMESTAMP.bak`。不使用该选项时，JSON hook 会合并（Antigravity 写入独立的顶层 `"agentmate"` 组并保留其他具名 hook）；若 Codex 已存在 inline hook 配置，安装会中止并提示手动合并。
 
 安装二进制后，也可以直接运行：
 
@@ -43,7 +43,7 @@ go build -buildvcs=false -ldflags "-X agentmate/internal/version.Version=1.2.3" 
 ~/.agentmate/bin/agentmate configure-hooks --replace-hooks
 ```
 
-安装脚本支持 macOS、Linux 与 Windows（使用 install.cmd 调用 install.ps1），会将 AgentMate 复制到 `~/.agentmate/bin/agentmate`。以普通用户运行，无需 `sudo`。安装过程中会输出系统与二进制检查、检测到的 provider、配置备份与 hook 写入情况。Hook 会为 PATH 中检测到的 provider（`codex` 和/或 `claude`）配置，并通过可执行文件的绝对路径调用，因此即使 `~/.agentmate/bin` 不在 PATH 中也能工作。
+安装脚本支持 macOS、Linux 与 Windows（使用 install.cmd 调用 install.ps1），会将 AgentMate 复制到 `~/.agentmate/bin/agentmate`。以普通用户运行，无需 `sudo`。安装过程中会输出系统与二进制检查、检测到的 provider、配置备份与 hook 写入情况。Hook 会为 PATH 中检测到的 provider（`codex`、`claude` 和/或 `agy`）配置，并通过可执行文件的绝对路径调用，因此即使 `~/.agentmate/bin` 不在 PATH 中也能工作。
 
 安装完成后会启用用户级登录自启动并立即启动 daemon，重复安装会重启服务。macOS 使用 `~/Library/LaunchAgents/com.agentmate.daemon.plist`；Linux 使用 `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/agentmate.service`，需要可连接的 systemd 用户服务。服务配置替换前会备份为 `*.agentmate-TIMESTAMP.bak`，服务配置与备份权限均为 `0600`。服务使用默认 daemon 参数，不加载 shell 启动文件。
 
@@ -104,7 +104,7 @@ Daemon 默认在 `127.0.0.1:8765` 提供浏览器与 API 服务。Hook 使用私
 
 ## 本地与远程来源
 
-每台机器运行同一个 daemon，本地 hook 接口始终存在。安装时可用 `--skip-hooks` 跳过 agent 配置，或用 `--providers codex,claude` 指定 provider。远程来源初始为空，在面板中添加和删除，分别启停并持久保存。服务对外发布本地数据，面板和设备使用多源汇总。
+每台机器运行同一个 daemon，本地 hook 接口始终存在。安装时可用 `--skip-hooks` 跳过 agent 配置，或用 `--providers codex,claude,agy` 指定 provider。远程来源初始为空，在面板中添加和删除，分别启停并持久保存。服务对外发布本地数据，面板和设备使用多源汇总。
 
 本地标识固定为 LOCAL；远程名称为 3–8 个字母、数字或下划线，转大写后保持唯一。Session 短名按来源独立分配，设备标题为 `LOCAL*S1`、`WSL*S1`，agent 由图标识别。订阅客户端列表展示连接到本机的节点；设备只能在设备所在节点管理。
 
@@ -163,17 +163,17 @@ curl http://127.0.0.1:8765/v1/status
 curl http://127.0.0.1:8765/v1/sessions
 ```
 
-Hook 命令从 stdin 读取 provider payload，且从不写入 stdout，因此不会改变 agent 的正常行为：
+Hook 命令从 stdin 读取 provider payload，不改变 agent 的正常行为（Codex 与 Claude Code 从不写入 stdout；Antigravity 按其 hook 协议在 stdout 返回空 JSON 对象 `{}`）：
 
 ```bash
 printf '%s' '{"session_id":"demo-1","cwd":"/tmp/demo","hook_event_name":"SessionStart"}' \
   | ./agentmate hook --provider codex
 ```
 
-会话状态仅保存在内存中。新会话初始为 `initializing`；`SessionStart` 变为 `ready`，prompt 与工具活动变为 `working`。`Stop`、`Interrupt` 或上报的任务失败分别变为 `task_success`、`task_canceled`、`task_failed`，从服务收到结果起展示一分钟后回到 `ready`；新一轮任务等有效状态可以提前覆盖。心跳不会延长展示时间。`PermissionRequest` 对应 `permission_required`，`SessionEnd` 对应 `ended`。对本地共享 app-server 中已加载的 Codex 会话，AgentMate 还监听 `thread/status/changed`：`waitingOnUserInput` 对应 `waiting_for_input`，`waitingOnApproval` 对应 `permission_required`。等待期间同一轮的迟到工具 hook 不会覆盖状态，回答或授权后恢复工作；连接建立或恢复时会读取当前状态，补上已经发出的请求。无法连接共享 app-server 的独立 Codex 会话仍依赖 hook，不能仅凭工具活动识别输入请求。`thinking` 已预留为工作中的特殊状态，当前 provider 不产生该状态；显式的 `waiting_for_input` 事件仍可供其他客户端使用。独立的可选 `last_task` 对象会在后续工作与 session 结束后保留最近一次任务结果：`status`（`completed`、`cancelled` 或 `failed`）、可选 `turn_id`、`finished_at` 与可选 `message`。设备直接接收任务完成态；服务端与固件使用一致的协议 1 字段，不做旧格式降级。Codex 的 `Stop` 表示完成，`Interrupt` 表示取消；Claude Code 的 `StopFailure` 表示失败。未产生失败 hook 的 Codex 连接失败无法仅凭 hook 分类，因此 AgentMate 不会从静默推断结果。Codex 的 `Stop` hook 之后也可能被另一个 Stop hook 继续。
+会话状态仅保存在内存中。新会话初始为 `initializing`；`SessionStart` 变为 `ready`，prompt、模型调用与工具活动变为 `working`。`Stop`、`Interrupt` 或上报的任务失败分别变为 `task_success`、`task_canceled`、`task_failed`，从服务收到结果起展示一分钟后回到 `ready`；新一轮任务等有效状态可以提前覆盖。心跳不会延长展示时间。`PermissionRequest` 对应 `permission_required`，`SessionEnd` 对应 `ended`。对本地共享 app-server 中已加载的 Codex 会话，AgentMate 还监听 `thread/status/changed`：`waitingOnUserInput` 对应 `waiting_for_input`，`waitingOnApproval` 对应 `permission_required`。等待期间同一轮的迟到工具 hook 不会覆盖状态，回答或授权后恢复工作；连接建立或恢复时会读取当前状态，补上已经发出的请求。无法连接共享 app-server 的独立 Codex 会话仍依赖 hook，不能仅凭工具活动识别输入请求。`thinking` 已预留为工作中的特殊状态，当前 provider 不产生该状态；显式的 `waiting_for_input` 事件仍可供其他客户端使用。独立的可选 `last_task` 对象会在后续工作与 session 结束后保留最近一次任务结果：`status`（`completed`、`cancelled` 或 `failed`）、可选 `turn_id`、`finished_at` 与可选 `message`。设备直接接收任务完成态；服务端与固件使用一致的协议 1 字段，不做旧格式降级。Codex 的 `Stop` 表示完成，`Interrupt` 表示取消；Claude Code 的 `StopFailure` 表示失败；Antigravity 通过 `SessionStart`、`PreInvocation`、`PostToolUse`、`PostInvocation` 与 `Stop` 上报状态，并由 `Stop` 的 `terminationReason`／`error` 区分完成、用户取消与失败（为不干扰权限审批，不注册 `PreToolUse`；暂不上报上下文占用与独立权限等待）。未产生失败 hook 的 Codex 连接失败无法仅凭 hook 分类，因此 AgentMate 不会从静默推断结果。Codex 的 `Stop` hook 之后也可能被另一个 Stop hook 继续。
 
 Claude Code 原生工具授权没有批准或手动拒绝后的即时结果 hook。批准后若工具仍在执行，`permission_required` 可能持续显示到工具完成；详见 [Claude Code 工具授权后的状态延迟](docs/session_state_transitions.md#claude-code-工具授权后的状态延迟)。
 
-`working` 或 `thinking` 状态下，若五分钟内没有新事件，会话会变为 `stale`（状态近期未更新）；可在 Web 面板的“会话设置”中按分钟修改无响应超时，保存后立即应用于本地会话，并写入本机配置，重启后保留。远程会话的超时由对应节点配置决定。也可用 `-session-timeout` 临时覆盖本次启动的阈值；显式启动参数优先于保存的配置，运行期间仍可通过面板修改。空闲的 `ready` 与用户操作状态不会仅因时间流逝而变为 stale。AgentMate 在 `SessionStart` 时将 Codex 与 Claude Code 会话关联到 CLI PID，对没有 PID 的会话每五秒重试发现，并以相同间隔检查关联进程。若进程退出但没有 `SessionEnd` hook，下一次检查时会话会变为 `ended`。在 Linux 上，当 hook 通过共享 server 运行或不在 CLI 进程树内时，AgentMate 会搜索 `PWD` 与会话工作目录匹配的 CLI 进程；仅当该目录能唯一确定一个 CLI 进程树时才关联 PID。多个匹配的 CLI 树、不支持的平台或无法访问的进程信息会导致 PID 不可用，这些会话依赖生命周期 hook 与现有的 working 会话超时。升级后请重新运行 `configure-hooks`；已有 AgentMate hook 条目会更新，且不会移除其他 hook。
+`working` 或 `thinking` 状态下，若五分钟内没有新事件，会话会变为 `stale`（状态近期未更新）；可在 Web 面板的“会话设置”中按分钟修改无响应超时，保存后立即应用于本地会话，并写入本机配置，重启后保留。远程会话的超时由对应节点配置决定。也可用 `-session-timeout` 临时覆盖本次启动的阈值；显式启动参数优先于保存的配置，运行期间仍可通过面板修改。空闲的 `ready` 与用户操作状态不会仅因时间流逝而变为 stale。AgentMate 在 `SessionStart` 时将 Codex、Claude Code 与 Antigravity CLI（`agy`）会话关联到 CLI PID，对没有 PID 的会话每五秒重试发现，并以相同间隔检查关联进程。若进程退出但没有 `SessionEnd` hook，下一次检查时会话会变为 `ended`。在 Linux 上，当 hook 通过共享 server 运行或不在 CLI 进程树内时，AgentMate 会搜索 `PWD` 与会话工作目录匹配的 CLI 进程；仅当该目录能唯一确定一个 CLI 进程树时才关联 PID。多个匹配的 CLI 树、不支持的平台或无法访问的进程信息会导致 PID 不可用，这些会话依赖生命周期 hook 与现有的 working 会话超时。升级后请重新运行 `configure-hooks`；已有 AgentMate hook 条目会更新，且不会移除其他 hook。
 
 蓝牙键盘与鼠标区域可勾选“显示到设备”，最多四台；选择保存后同步到本节点所有支持蓝牙电量页的 AGM-C3（固件 v3.0 起）。电量按 30%／60% 分级，旧固件保留原功能。

@@ -69,7 +69,7 @@ func ConfigureProviders(home string, lookPath func(string) (string, error), exec
 		if a.Name() == "claude" {
 			statusLineExecutable = executable
 		}
-		if err := installJSON(a.ConfigPath(home), a.Hooks(executable), a.DisplayName(), output, replaceHooks, statusLineExecutable); err != nil {
+		if err := installJSON(a.ConfigPath(home), a.Hooks(executable), a, output, replaceHooks, statusLineExecutable); err != nil {
 			return fmt.Errorf("install %s hooks: %w", a.DisplayName(), err)
 		}
 	}
@@ -163,8 +163,9 @@ func printProviderCheck(output io.Writer, name, path string, found bool) {
 }
 
 // installJSON 把 additions 里的 hooks 合并进 path。文件已存在时先做带时间戳的备份。
-func installJSON(path string, additions map[string]any, provider string, output io.Writer, replaceHooks bool, statusLineExecutable string) error {
-	fmt.Fprintf(output, "准备 %s hooks 配置：%s\n", provider, path)
+func installJSON(path string, additions map[string]any, provider adapter.Adapter, output io.Writer, replaceHooks bool, statusLineExecutable string) error {
+	displayName := provider.DisplayName()
+	fmt.Fprintf(output, "准备 %s hooks 配置：%s\n", displayName, path)
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		fmt.Fprintf(output, "创建配置目录失败：%s。\n", filepath.Dir(path))
 		return err
@@ -189,7 +190,9 @@ func installJSON(path string, additions map[string]any, provider string, output 
 	} else {
 		fmt.Fprintf(output, "未发现已有配置，将创建：%s。\n", path)
 	}
-	if replaceHooks {
+	if merger, ok := provider.(adapter.HookConfigMerger); ok {
+		merger.MergeHookConfig(root, additions, replaceHooks)
+	} else if replaceHooks {
 		root["hooks"] = additions["hooks"]
 	} else {
 		mergeHooks(root, additions)
@@ -202,7 +205,7 @@ func installJSON(path string, additions map[string]any, provider string, output 
 
 	data, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
-		fmt.Fprintf(output, "生成 %s 配置失败。\n", provider)
+		fmt.Fprintf(output, "生成 %s 配置失败。\n", displayName)
 		return err
 	}
 	data = append(data, '\n')
@@ -210,7 +213,7 @@ func installJSON(path string, additions map[string]any, provider string, output 
 		fmt.Fprintf(output, "写入配置失败：%s。\n", path)
 		return err
 	}
-	fmt.Fprintf(output, "%s hooks 配置已写入：%s\n", provider, path)
+	fmt.Fprintf(output, "%s hooks 配置已写入：%s\n", displayName, path)
 	return nil
 }
 

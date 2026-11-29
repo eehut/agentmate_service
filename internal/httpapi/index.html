@@ -393,7 +393,7 @@
         </div>
         <div class="sheet">
           <div id="sessions"></div>
-          <div class="empty" id="empty" hidden><h2 id="empty-title">还没有识别到会话</h2><p id="empty-message">启动 Codex 或 Claude Code 后，会话会显示在这里。</p><p><button type="button" class="btn" id="clear-filters" hidden>显示全部会话</button></p></div>
+          <div class="empty" id="empty" hidden><h2 id="empty-title">还没有识别到会话</h2><p id="empty-message">启动 Codex、Claude Code 或 Antigravity 后，会话会显示在这里。</p><p><button type="button" class="btn" id="clear-filters" hidden>显示全部会话</button></p></div>
         </div>
       </section>
       <section id="sources-view" aria-label="来源管理" hidden>
@@ -538,7 +538,8 @@
       const resultLabels = { completed: "已完成", cancelled: "已取消", failed: "失败" };
       const providerIcons = {
         codex: { label: "Codex", src: "/images/codex.svg" },
-        claude: { label: "Claude Code", src: "/images/claude.svg" }
+        claude: { label: "Claude Code", src: "/images/claude.svg" },
+        agy: { label: "Antigravity", src: "/images/agy.svg" }
       };
       const order = ["permission_required", "waiting_for_input", "thinking", "working", "stale", "task_failed", "task_canceled", "task_success", "ready", "initializing", "offline", "ended"];
       const rank = state => { const i = order.indexOf(state); return i < 0 ? order.length : i; };
@@ -1184,7 +1185,7 @@
         byId("sessions").replaceChildren(...sessions.map(card));
         byId("empty").hidden = sessions.length !== 0;
         byId("empty-title").textContent = all.length ? "当前筛选下没有会话" : "还没有识别到会话";
-        byId("empty-message").textContent = all.length ? "切换状态或来源，查看其他会话。" : "启动 Codex 或 Claude Code 后，会话会显示在这里。";
+        byId("empty-message").textContent = all.length ? "切换状态或来源，查看其他会话。" : "启动 Codex、Claude Code 或 Antigravity 后，会话会显示在这里。";
         byId("clear-filters").hidden = !hostFilter && stateFilter === "all";
         renderChrome();
       }

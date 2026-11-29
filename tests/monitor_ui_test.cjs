@@ -455,7 +455,11 @@ const switchView = async view => { await tabs.fire('click',tabs.children.find(x=
   assert.equal(byId('connection-text').textContent,'连接中断');
   assert.equal(byId('sessions').children.length,4,'keep last snapshot while offline');
   assert.equal(byId('notice').hidden,false);
-  offline=false; sessions=[]; await intervals[1]();
+  offline=false; sessions=[{provider:'agy',session_id:'conv-1',host_label:'LOCAL',session_short_name:'S5',state:'working',cwd:'/tmp/agy-demo',last_event_at:stamp}]; await intervals[1]();
+  assert.equal(byId('sessions').children.length,1);
+  assert.equal(byId('sessions').querySelectorAll('img').find(x=>x.src==='/images/agy.svg')?.src,'/images/agy.svg','render AGY provider icon');
+  assert.match(byId('sessions').textContent,/Antigravity/,'render Antigravity provider label');
+  sessions=[]; await intervals[1]();
   assert.equal(byId('sessions').children.length,0);
   assert.equal(byId('empty').hidden,false);
   assert.equal(byId('notice').hidden,true);

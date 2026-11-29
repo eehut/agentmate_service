@@ -239,3 +239,15 @@ func TestTaskResultIsReturnedBySessionAPIs(t *testing.T) {
 		t.Fatalf("ready state lost last result: %s", response.Body.String())
 	}
 }
+
+func TestProviderIconsAreServed(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	handler := New(service.NewManager(time.Minute, logger), logger)
+	for _, icon := range []string{"/images/codex.svg", "/images/claude.svg", "/images/agy.svg"} {
+		r := httptest.NewRecorder()
+		handler.ServeHTTP(r, httptest.NewRequest(http.MethodGet, icon, nil))
+		if r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "<svg") {
+			t.Errorf("%s failed: status=%d body=%q", icon, r.Code, r.Body.String())
+		}
+	}
+}
