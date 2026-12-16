@@ -1,6 +1,6 @@
 # AgentMate
 
-AgentMate 是一个本地 Go 守护进程，收集 Codex、Claude Code 与 Antigravity (`agy`) 的生命周期 hook，并汇总 agent 会话状态。同一个服务可订阅 WSL 或远程节点，并将本地与多个远程来源的会话汇总到本机 USB 设备。
+AgentMate 是一个本地 Go 守护进程，收集 Codex、Claude Code 与 Antigravity (`agy`) 的生命周期 hook，并汇总 agent 会话状态。同一个服务可订阅 WSL 或远程节点，并将本地与多个远程来源的会话汇总到本机通过 USB 或蓝牙连接的设备。
 
 Provider 行为集中在 `internal/adapter`：`CodexAdapter`、`ClaudeAdapter` 与 `AgyAdapter` 实现同一套 `Adapter` 接口，负责 hook 映射、hook 配置、CLI 检测与进程边界（以及可选的载荷归一化、hook 响应与配置合并）。Hook 运行器、安装器与进程发现均通过 adapter 注册表工作；daemon 接收规范化后的 `AgentEvent`。要新增 provider，实现该接口并在该包的 registry 中注册到 `adapter.All()` / `adapter.Get()`。Provider 特有的 payload 字段可从 `Payload.Raw` 读取。
 
@@ -111,6 +111,16 @@ Daemon 默认在 `127.0.0.1:8765` 提供浏览器与 API 服务。Hook 使用私
 Windows 安装使用 `.\install.cmd`，同样支持本地 hooks 和 COM 口设备。Windows + WSL + 远程服务器场景中，三处均安装服务，Windows 添加两个来源并连接设备即可。Windows hooks 的回环端口默认 8768，独立于面板监听；Unix 保留私有 socket。
 
 接入、配置迁移和 API 详见 [统一节点](docs/unified_nodes.md)。服务、远程节点及固件必须配套使用协议 2，不支持旧运行协议。
+
+## 通过蓝牙连接 AgentMate 设备
+
+使用支持 BLE 的固件，将设备切到正常模式。在运行服务的电脑上打开本机面板，进入“设备 → 蓝牙设备连接”，点击“搜索附近设备”。在 30 秒搜索窗口内选择设备，点击“数字验证绑定”，输入设备屏幕显示的 6 位验证码。配对和解除绑定都需要从本机面板操作。
+
+- Windows 使用 WinRT，支持 Windows 10 版本 1709 及以上和 Windows 11。请打开蓝牙，安装与系统架构匹配的发布包。
+- Linux 使用 BlueZ。请确认蓝牙适配器已开启、蓝牙服务正在运行，且当前用户有权通过系统 D-Bus 扫描、连接和访问 GATT。若 WSL 无法访问蓝牙适配器，可在 Windows 节点连接设备，再添加 WSL 来源。
+- macOS 使用 CoreBluetooth，需要启用 cgo 构建并允许蓝牙访问。
+
+绑定成功后，服务自动重连并加密通信。同一台设备通过已选串口上线时优先使用有线连接，拔线后自动尝试蓝牙。固件升级需要使用串口。关闭“启用蓝牙设备连接”会停止扫描并断开蓝牙连接，保留绑定记录。也可用 `-bluetooth-enabled=false` 在本次启动时关闭蓝牙直连。
 
 ## 蓝牙键盘与鼠标电量
 

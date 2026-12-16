@@ -497,6 +497,17 @@ const switchView = async view => { await tabs.fire('click',tabs.children.find(x=
   assert.equal(byId('server-add').hidden,true,'hide unavailable source writes');
   assert.equal(byId('session-settings').hidden,true);
   // Verify Bluetooth discovery, 6-digit numeric verification dialog, wrong-PIN retry count, and wired-standby state.
+  bluetoothState.adapter_state = 'unsupported';
+  await intervals[1]();
+  assert.equal(byId('bluetooth-scan-btn').disabled,true);
+  assert.match(byId('bluetooth-notice').textContent,/适配器/);
+  bluetoothState.adapter_state = 'unauthorized';
+  await intervals[1]();
+  assert.match(byId('bluetooth-notice').textContent,/BlueZ/);
+  assert.equal(byId('bluetooth-devices').querySelectorAll('button')[0].disabled,true);
+  bluetoothState.adapter_state = 'powered_on';
+  await intervals[1]();
+  assert.equal(byId('bluetooth-scan-btn').disabled,false);
   await byId('bluetooth-scan-btn').fire('click');
   assert.match(byId('bluetooth-scan-btn').textContent,/正在搜索/);
   const pairStartBtn = byId('bluetooth-devices').querySelectorAll('button').find(x=>x.dataset.blePair==='BLE-UUID-1');

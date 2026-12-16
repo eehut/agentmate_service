@@ -816,7 +816,7 @@
       });
       let bluetoothSnapshot = null, bluetoothBusy = false, activePairBLEId = "";
       const blePairDialog = byId("ble-pair-dialog"), blePairCode = byId("ble-pair-code"), blePairResult = byId("ble-pair-result"), blePairSubmit = byId("ble-pair-submit");
-      const btAdapterLabels = {powered_on:"蓝牙已就绪", powered_off:"系统蓝牙已关闭", unauthorized:"未授予蓝牙权限", unsupported:"当前平台不支持蓝牙直连", resetting:"蓝牙重置中", unknown:"状态检测中"};
+      const btAdapterLabels = {powered_on:"蓝牙已就绪", powered_off:"系统蓝牙已关闭", unauthorized:"未授予蓝牙权限", unsupported:"蓝牙直连不可用", resetting:"蓝牙重置中", unknown:"状态检测中"};
       const btDeviceStates = {online:"蓝牙已连接", standby_wired:"有线连接使用中（蓝牙待命）", probing:"正在验证连接", offline:"已绑定 · 等待回连", released:"蓝牙已暂停", discovered:"可绑定", pairing:"等待输入验证码", factory:"产测模式（请先通过 USB 切换正常模式）"};
       function renderBluetooth(snapshot) {
         if (!snapshot || !Array.isArray(snapshot.devices)) return;
@@ -827,8 +827,9 @@
         scanBtn.disabled = bluetoothBusy || !snapshot.supported || !snapshot.enabled || snapshot.adapter_state !== "powered_on";
         scanBtn.textContent = snapshot.scanning ? "正在搜索附近设备…" : "搜索附近设备";
         let warnText = "";
-        if (!snapshot.supported) warnText = "当前运行环境未启用 macOS CoreBluetooth 蓝牙设备支持。";
-        else if (snapshot.enabled && snapshot.adapter_state === "unauthorized") warnText = "请在 macOS「系统设置 → 隐私与安全性 → 蓝牙」中允许 AgentMate 使用蓝牙。";
+        if (!snapshot.supported) warnText = "当前运行环境不支持蓝牙设备直连。";
+        else if (snapshot.enabled && snapshot.adapter_state === "unsupported") warnText = "未检测到可用的蓝牙适配器。请检查系统蓝牙服务和驱动，Linux 还需启动 BlueZ。";
+        else if (snapshot.enabled && snapshot.adapter_state === "unauthorized") warnText = "请在系统设置中允许 AgentMate 访问蓝牙。Linux 请检查当前用户的 BlueZ 和系统 D-Bus 访问权限。";
         else if (snapshot.enabled && snapshot.adapter_state === "powered_off") warnText = "电脑系统蓝牙已关闭，开启后即可自动重连已绑定设备。";
         notice.hidden = !warnText;
         notice.textContent = warnText;
@@ -847,7 +848,7 @@
             pairBtn.type = "button";
             pairBtn.dataset.blePair = item.ble_identifier;
             pairBtn.dataset.bleName = item.name || item.ble_identifier;
-            pairBtn.disabled = bluetoothBusy;
+            pairBtn.disabled = bluetoothBusy || !snapshot.enabled || !snapshot.supported || snapshot.adapter_state !== "powered_on";
             actions.append(pairBtn);
           } else if (item.paired && snapshot.can_pair && item.device_id) {
             const unpairBtn = text("button", "btn", "解除绑定");
@@ -859,7 +860,7 @@
           row.append(details, actions);
           return row;
         });
-        const emptyMsg = !snapshot.supported ? "当前平台暂不支持蓝牙设备直连。" : !snapshot.enabled ? "蓝牙设备连接已关闭。" : snapshot.scanning ? "正在搜索附近的 AgentMate 设备…" : "暂无已绑定蓝牙设备；点击“搜索附近设备”发现新设备。";
+        const emptyMsg = !snapshot.enabled ? "蓝牙设备连接已关闭。" : snapshot.adapter_state !== "powered_on" ? "暂无已绑定蓝牙设备。" : snapshot.scanning ? "正在搜索附近的 AgentMate 设备…" : "暂无已绑定蓝牙设备；点击“搜索附近设备”发现新设备。";
         byId("bluetooth-devices").replaceChildren(...(rows.length ? rows : [text("div", "empty", emptyMsg)]));
         const pairedCount = snapshot.devices.filter(d => d.paired).length;
         byId("bluetooth-sync").textContent = `${btAdapterLabels[snapshot.adapter_state] || snapshot.adapter_state} · ${pairedCount} 台已绑定`;

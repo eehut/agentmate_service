@@ -124,7 +124,9 @@ func (m *Manager) SetBluetoothEnabled(ctx context.Context, enabled bool) error {
 			_ = pairClient.close()
 		}
 		if central != nil && central.Supported() {
+			m.bleScanMu.Lock()
 			_ = central.SetScan(false)
+			m.bleScanMu.Unlock()
 		}
 		for _, c := range stopping {
 			select {
@@ -141,6 +143,8 @@ func (m *Manager) SetBluetoothEnabled(ctx context.Context, enabled bool) error {
 }
 
 func (m *Manager) SetBluetoothScan(active bool, duration time.Duration) error {
+	m.bleScanMu.Lock()
+	defer m.bleScanMu.Unlock()
 	m.mu.Lock()
 	central := m.ble
 	enabled := m.bleEnabled
@@ -152,7 +156,12 @@ func (m *Manager) SetBluetoothScan(active bool, duration time.Duration) error {
 		m.mu.Unlock()
 		return ErrBLEDisabled
 	}
-	if active {
+	m.mu.Unlock()
+	if err := central.SetScan(active); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	if active && m.bleEnabled {
 		if duration <= 0 || duration > 2*time.Minute {
 			duration = 30 * time.Second
 		}
@@ -161,9 +170,6 @@ func (m *Manager) SetBluetoothScan(active bool, duration time.Duration) error {
 		m.bleScanUntil = time.Time{}
 	}
 	m.mu.Unlock()
-	if err := central.SetScan(active); err != nil {
-		return err
-	}
 	if active {
 		m.wakeScan()
 	}
@@ -770,7 +776,6 @@ func (m *Manager) scanBLE(ctx context.Context) {
 	central := m.ble
 	enabled := m.bleEnabled
 	store := m.paired
-	scanWindowOpen := time.Now().Before(m.bleScanUntil)
 	pairingBLEID := ""
 	if m.activePair != nil {
 		pairingBLEID = m.activePair.bleID
@@ -830,8 +835,7 @@ func (m *Manager) scanBLE(ctx context.Context) {
 			continue
 		}
 		if !foundAd {
-			// Keep passive scan enabled so CoreBluetooth notices when the device powers on,
-			// while still allowing direct retrievePeripheralsWithIdentifiers connection attempts.
+			// Keep discovery active while trying the saved endpoint directly.
 			needPassiveDiscovery = true
 		}
 		if pairingBLEID != "" && strings.EqualFold(pairingBLEID, bleID) {
@@ -850,7 +854,13 @@ func (m *Manager) scanBLE(ctx context.Context) {
 	}
 	m.mu.Unlock()
 
-	_ = central.SetScan(scanWindowOpen || needPassiveDiscovery)
+	// A manual scan or disable request may have arrived during discovery.
+	m.bleScanMu.Lock()
+	m.mu.Lock()
+	scan := m.bleEnabled && (time.Now().Before(m.bleScanUntil) || needPassiveDiscovery)
+	m.mu.Unlock()
+	_ = central.SetScan(scan)
+	m.bleScanMu.Unlock()
 
 	for _, t := range targets {
 		m.mu.Lock()

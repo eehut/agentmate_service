@@ -184,6 +184,7 @@ type Manager struct {
 	paired           *PairedStore
 	ble              BLECentral
 	bleEnabled       bool
+	bleScanMu        sync.Mutex // serialize adapter updates without blocking session state
 	bleScanUntil     time.Time
 	byBLE            map[string]*connection
 	bleNextAttempt   map[string]time.Time
