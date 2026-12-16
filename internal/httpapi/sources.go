@@ -18,6 +18,7 @@ type DeviceView struct {
 	CanConfigure   bool   `json:"can_configure"`
 	CanEject       bool   `json:"can_eject"`
 	CanReconnect   bool   `json:"can_reconnect"`
+	CanUnpair      bool   `json:"can_unpair,omitempty"`
 	ActionPath     string `json:"action_path"`
 	Key            string `json:"key"`
 }

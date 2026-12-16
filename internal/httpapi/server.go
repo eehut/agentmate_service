@@ -120,6 +120,12 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("/v1/devices/", s.deviceAction)
 	mux.HandleFunc("GET /v1/serial-ports", s.serialPorts)
 	mux.HandleFunc("PATCH /v1/serial-ports", s.serialPorts)
+	mux.HandleFunc("GET /v1/bluetooth", s.bluetooth)
+	mux.HandleFunc("PATCH /v1/bluetooth", s.bluetooth)
+	mux.HandleFunc("POST /v1/bluetooth/scan", s.bluetoothScan)
+	mux.HandleFunc("POST /v1/bluetooth/pair/start", s.bluetoothPairStart)
+	mux.HandleFunc("POST /v1/bluetooth/pair/confirm", s.bluetoothPairConfirm)
+	mux.HandleFunc("POST /v1/bluetooth/pair/cancel", s.bluetoothPairCancel)
 	mux.HandleFunc("GET /v1/peripherals", s.peripheralList)
 	mux.HandleFunc("PATCH /v1/peripherals/display", s.peripheralDisplay)
 	if s.access != nil {
@@ -140,8 +146,19 @@ func (s *Server) deviceList(w http.ResponseWriter, r *http.Request) {
 	}
 	items := []DeviceView{}
 	if s.devices != nil {
+		localReq := localConnection(r)
 		for _, d := range s.devices.List() {
-			items = append(items, DeviceView{Status: d, ConnectionType: "local", CanConfigure: d.State == "online", CanEject: d.Port != "" && d.State != "released" && d.State != "offline" && d.State != "upgrading", CanReconnect: d.State == "released", ActionPath: "/v1/devices/" + d.DeviceID, Key: d.DeviceID})
+			canEject := (d.Port != "" || d.Transport == string(device.TransportBLE)) && d.State != "released" && d.State != "offline" && d.State != "upgrading"
+			items = append(items, DeviceView{
+				Status:         d,
+				ConnectionType: "local",
+				CanConfigure:   d.State == "online",
+				CanEject:       canEject,
+				CanReconnect:   d.State == "released",
+				CanUnpair:      d.Paired && localReq,
+				ActionPath:     "/v1/devices/" + d.DeviceID,
+				Key:            d.DeviceID,
+			})
 		}
 	}
 	writeJSON(w, 200, items)
@@ -203,6 +220,9 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 		return
 	case len(parts) == 2 && (parts[1] == "upgrade" || parts[1] == "cancel-upgrade"):
 		s.deviceUpgrade(w, r, id, parts[1] == "cancel-upgrade")
+		return
+	case len(parts) == 2 && ((parts[1] == "pair" && r.Method == http.MethodDelete) || parts[1] == "unpair"):
+		s.deviceUnpair(w, r, id)
 		return
 	case len(parts) == 2 && (parts[1] == "eject" || parts[1] == "reconnect"):
 		if r.Method != http.MethodPost {

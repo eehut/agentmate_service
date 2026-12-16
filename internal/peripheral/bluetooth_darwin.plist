@@ -3,5 +3,5 @@
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>com.agentmate.service</string>
 <key>CFBundleName</key><string>AgentMate</string>
-<key>NSBluetoothAlwaysUsageDescription</key><string>AgentMate reads the battery level of connected Bluetooth keyboards and mice.</string>
+<key>NSBluetoothAlwaysUsageDescription</key><string>AgentMate connects to AgentMate desktop status displays over Bluetooth and reads the battery level of connected Bluetooth keyboards and mice.</string>
 </dict></plist>

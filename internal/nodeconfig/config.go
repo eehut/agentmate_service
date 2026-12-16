@@ -29,16 +29,22 @@ type Source struct {
 	HasToken    bool   `json:"has_token,omitempty"`
 }
 type Config struct {
-	Schema         int      `json:"schema"`
-	NodeID         string   `json:"node_id"`
-	Name           string   `json:"name"`
-	Sources        []Source `json:"sources"`
-	Listen         string   `json:"listen"`
-	HookListen     string   `json:"hook_listen"`
-	RemoteListen   string   `json:"remote_listen"`
-	DevicesEnabled bool     `json:"devices_enabled"`
-	DevicePorts    []string `json:"device_ports"`
-	SessionTimeout string   `json:"session_timeout,omitempty"`
+	Schema           int      `json:"schema"`
+	NodeID           string   `json:"node_id"`
+	Name             string   `json:"name"`
+	Sources          []Source `json:"sources"`
+	Listen           string   `json:"listen"`
+	HookListen       string   `json:"hook_listen"`
+	RemoteListen     string   `json:"remote_listen"`
+	DevicesEnabled   bool     `json:"devices_enabled"`
+	BluetoothEnabled *bool    `json:"bluetooth_enabled,omitempty"`
+	DevicePorts      []string `json:"device_ports"`
+	SessionTimeout   string   `json:"session_timeout,omitempty"`
+}
+
+// BluetoothActive defaults to true for configurations saved before Bluetooth support.
+func (c Config) BluetoothActive() bool {
+	return c.BluetoothEnabled == nil || *c.BluetoothEnabled
 }
 
 // InactivityTimeout keeps configuration written before this setting compatible.
@@ -174,6 +180,10 @@ func ExternalAccess(addr string) bool {
 func Redacted(c Config) Config {
 	c.Sources = append([]Source{}, c.Sources...)
 	c.DevicePorts = append([]string{}, c.DevicePorts...)
+	if c.BluetoothEnabled != nil {
+		v := *c.BluetoothEnabled
+		c.BluetoothEnabled = &v
+	}
 	for i := range c.Sources {
 		c.Sources[i].HasToken = c.Sources[i].Token != ""
 		c.Sources[i].Token = ""

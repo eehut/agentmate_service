@@ -159,6 +159,9 @@ func (m *Manager) Upgrade(id string, image []byte) (*UpgradeOperation, error) {
 	if c == nil {
 		return nil, ErrOffline
 	}
+	if c.transportKind() == TransportBLE {
+		return nil, ErrUnsupported
+	}
 	if m.paused[c.port] != nil || c.jobPending || c.status.State != "online" || m.upgradeActive(id) {
 		return nil, ErrConflict
 	}

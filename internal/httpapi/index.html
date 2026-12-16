@@ -415,6 +415,17 @@
           <div class="sheet" id="serial-ports"><div class="empty">正在读取系统串口列表…</div></div>
           <p class="result" id="serial-ports-result" role="status" aria-live="polite"></p>
         </section>
+        <section class="block" aria-labelledby="bluetooth-devices-title">
+          <div class="block-head"><h2 id="bluetooth-devices-title">蓝牙设备连接</h2><span class="mono" id="bluetooth-sync" role="status" aria-live="polite">正在读取</span></div>
+          <p class="quiet">首次通过蓝牙连接需输入设备屏幕显示的 6 位动态数字完成安全绑定；同一设备同时通过已选串口与蓝牙接入时，服务端自动仅使用有线连接。</p>
+          <div class="actions" style="justify-content:flex-start;margin-bottom:10px">
+            <label class="checkbox-label"><input id="bluetooth-enabled" type="checkbox" checked> 启用蓝牙设备连接</label>
+            <button class="btn" id="bluetooth-scan-btn" type="button">搜索附近设备</button>
+          </div>
+          <p class="notice" id="bluetooth-notice" role="status" hidden></p>
+          <div class="sheet" id="bluetooth-devices"><div class="empty">正在读取蓝牙设备列表…</div></div>
+          <p class="result" id="bluetooth-result" role="status" aria-live="polite"></p>
+        </section>
         <section class="block" aria-labelledby="peripherals-title">
           <div class="block-head"><h2 id="peripherals-title">蓝牙键盘与鼠标</h2><span class="mono" id="peripherals-sync" role="status" aria-live="polite">等待采集</span></div>
           <p class="quiet">服务所在电脑已连接的蓝牙键盘和鼠标，电量每分钟采集。</p>
@@ -526,6 +537,19 @@
     </form>
     <p class="result" id="firmware-result" role="status" aria-live="polite"></p>
   </dialog>
+  <dialog id="ble-pair-dialog" aria-labelledby="ble-pair-dialog-title">
+    <header>
+      <h2 id="ble-pair-dialog-title">蓝牙数字验证绑定</h2>
+      <button class="btn" type="button" id="ble-pair-close" aria-label="关闭蓝牙绑定窗">取消</button>
+    </header>
+    <p id="ble-pair-device"></p>
+    <p class="quiet" id="ble-pair-hint">请查看设备圆形屏幕上显示的 6 位数字验证码并在下方输入。</p>
+    <form id="ble-pair-form">
+      <label class="field" for="ble-pair-code">6 位数字验证码<input id="ble-pair-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" autocomplete="one-time-code" required></label>
+      <button class="btn btn-primary" id="ble-pair-submit" type="submit">确认绑定</button>
+    </form>
+    <p class="result" id="ble-pair-result" role="status" aria-live="polite"></p>
+  </dialog>
   <script>
     (() => {
       "use strict";
@@ -633,7 +657,7 @@
         currentDevices = devices;
         updateFirmwareControls();
         const root = byId("devices");
-        if (!devices.length) { root.replaceChildren(text("div", "empty", serialPortsSnapshot?.selected_ports?.length ? "设备未连接；等待在已选中的串口识别设备。" : "尚未选择串口，请先在上方勾选允许扫描的串口。")); byId("devices-sync").textContent = "未发现设备"; renderChrome(); return; }
+        if (!devices.length) { root.replaceChildren(text("div", "empty", serialPortsSnapshot?.selected_ports?.length ? "设备未连接；等待在已选中的串口识别设备。" : "尚未发现已连接设备，可在上方勾选允许扫描的串口或绑定蓝牙设备。")); byId("devices-sync").textContent = "未发现设备"; renderChrome(); return; }
         const cards = [];
         for (const device of devices) {
           const key = device.key || device.device_id;
@@ -645,8 +669,15 @@
           const status = text("p", "quiet", "");
           status.append(chip(deviceStates[device.state] || device.state, device.state === "online" ? "green" : device.error ? "red" : ""), document.createTextNode(` · 固件 ${device.firmware || "未知"} · 会话槽 ${device.max_sessions ?? "?"}`));
           content.append(status);
-          content.append(text("p", "quiet", `${device.port ? `端口 ${device.port}` : "未连接"} · 最近心跳 ${relativeText(device.last_heartbeat_at)}`));
-          content.append(text("p", "quiet", "本机 USB 直连"));
+          const isBLE = device.transport === "ble";
+          const endpointText = isBLE
+            ? `蓝牙加密通道${Number.isInteger(device.rssi) && device.rssi !== 0 ? ` (${device.rssi} dBm)` : ""}`
+            : device.port ? `端口 ${device.port}` : (device.paired ? "未连接（蓝牙已绑定）" : "未连接");
+          content.append(text("p", "quiet", `${endpointText} · 最近心跳 ${relativeText(device.last_heartbeat_at)}`));
+          const transportLabel = isBLE
+            ? "本机蓝牙 (BLE) 连接"
+            : (device.paired ? "本机 USB 直连（优先使用有线，蓝牙已绑定待命）" : "本机 USB 直连");
+          content.append(text("p", "quiet", transportLabel));
           if (device.error) content.append(text("p", "quiet", `详情：${device.error}`));
           if (device.state === "online" && device.can_configure !== false) {
             const button = text("button", "btn", "配置设备");
@@ -656,8 +687,9 @@
             actions.append(button);
           }
           for (const [action, allowed, label] of [
-            ["eject", device.can_eject, device.state === "ejecting" ? "重试释放" : "安全移除"],
-            ["reconnect", device.can_reconnect, "重新连接"]
+            ["eject", device.can_eject, device.state === "ejecting" ? "重试释放" : (isBLE ? "暂停蓝牙连接" : "安全移除")],
+            ["reconnect", device.can_reconnect, "重新连接"],
+            ["unpair", device.can_unpair, "解除蓝牙绑定"]
           ]) {
             if (!allowed) continue;
             const button = text("button", "btn", deviceOperations.get(key) === action ? (action === "eject" ? "正在释放…" : "正在连接…") : label);
@@ -697,7 +729,9 @@
               cancel.disabled = deviceOperations.has(key); actions.append(cancel);
             }
           }
-          if (device.state === "online" && device.ota) {
+          if (device.state === "online" && isBLE) {
+            content.append(text("p", "quiet", "蓝牙连接下暂不支持固件升级；请连接 USB 数据线后升级。"));
+          } else if (device.state === "online" && device.ota) {
             const button = text("button", "btn", "本地文件升级");
             button.type = "button"; button.dataset.deviceId = key; button.dataset.firmwareSelect = "true";
             button.disabled = deviceOperations.has(key); actions.append(button);
@@ -779,6 +813,202 @@
           byId("serial-ports-result").textContent = `操作未完成：${error.message}`;
         } finally { serialPortSaving = false; }
         await refreshDevices();
+      });
+      let bluetoothSnapshot = null, bluetoothBusy = false, activePairBLEId = "";
+      const blePairDialog = byId("ble-pair-dialog"), blePairCode = byId("ble-pair-code"), blePairResult = byId("ble-pair-result"), blePairSubmit = byId("ble-pair-submit");
+      const btAdapterLabels = {powered_on:"蓝牙已就绪", powered_off:"系统蓝牙已关闭", unauthorized:"未授予蓝牙权限", unsupported:"当前平台不支持蓝牙直连", resetting:"蓝牙重置中", unknown:"状态检测中"};
+      const btDeviceStates = {online:"蓝牙已连接", standby_wired:"有线连接使用中（蓝牙待命）", probing:"正在验证连接", offline:"已绑定 · 等待回连", released:"蓝牙已暂停", discovered:"可绑定", pairing:"等待输入验证码", factory:"产测模式（请先通过 USB 切换正常模式）"};
+      function renderBluetooth(snapshot) {
+        if (!snapshot || !Array.isArray(snapshot.devices)) return;
+        bluetoothSnapshot = snapshot;
+        const toggle = byId("bluetooth-enabled"), scanBtn = byId("bluetooth-scan-btn"), notice = byId("bluetooth-notice");
+        toggle.checked = Boolean(snapshot.enabled);
+        toggle.disabled = bluetoothBusy || !snapshot.configurable || !snapshot.supported;
+        scanBtn.disabled = bluetoothBusy || !snapshot.supported || !snapshot.enabled || snapshot.adapter_state !== "powered_on";
+        scanBtn.textContent = snapshot.scanning ? "正在搜索附近设备…" : "搜索附近设备";
+        let warnText = "";
+        if (!snapshot.supported) warnText = "当前运行环境未启用 macOS CoreBluetooth 蓝牙设备支持。";
+        else if (snapshot.enabled && snapshot.adapter_state === "unauthorized") warnText = "请在 macOS「系统设置 → 隐私与安全性 → 蓝牙」中允许 AgentMate 使用蓝牙。";
+        else if (snapshot.enabled && snapshot.adapter_state === "powered_off") warnText = "电脑系统蓝牙已关闭，开启后即可自动重连已绑定设备。";
+        notice.hidden = !warnText;
+        notice.textContent = warnText;
+        const rows = snapshot.devices.map(item => {
+          const row = text("article", "row", "");
+          const details = text("div", "", ""), actions = text("div", "actions", "");
+          const title = item.model ? `${item.name || item.model} (${item.model})` : (item.name || item.ble_identifier);
+          details.append(text("h3", "", title));
+          const parts = [btDeviceStates[item.state] || item.state];
+          if (Number.isInteger(item.rssi) && item.rssi !== 0) parts.push(`信号 ${item.rssi} dBm`);
+          if (!item.paired && item.paired_elsewhere) parts.push("曾绑定其他主机（重新验证将覆盖）");
+          details.append(text("p", "quiet", parts.join(" · ")));
+          if (item.error) details.append(text("p", "quiet", `详情：${item.error}`));
+          if (!item.paired && snapshot.can_pair && item.state !== "factory" && item.ble_identifier) {
+            const pairBtn = text("button", "btn btn-primary", "数字验证绑定");
+            pairBtn.type = "button";
+            pairBtn.dataset.blePair = item.ble_identifier;
+            pairBtn.dataset.bleName = item.name || item.ble_identifier;
+            pairBtn.disabled = bluetoothBusy;
+            actions.append(pairBtn);
+          } else if (item.paired && snapshot.can_pair && item.device_id) {
+            const unpairBtn = text("button", "btn", "解除绑定");
+            unpairBtn.type = "button";
+            unpairBtn.dataset.bleUnpair = item.device_id;
+            unpairBtn.disabled = bluetoothBusy;
+            actions.append(unpairBtn);
+          }
+          row.append(details, actions);
+          return row;
+        });
+        const emptyMsg = !snapshot.supported ? "当前平台暂不支持蓝牙设备直连。" : !snapshot.enabled ? "蓝牙设备连接已关闭。" : snapshot.scanning ? "正在搜索附近的 AgentMate 设备…" : "暂无已绑定蓝牙设备；点击“搜索附近设备”发现新设备。";
+        byId("bluetooth-devices").replaceChildren(...(rows.length ? rows : [text("div", "empty", emptyMsg)]));
+        const pairedCount = snapshot.devices.filter(d => d.paired).length;
+        byId("bluetooth-sync").textContent = `${btAdapterLabels[snapshot.adapter_state] || snapshot.adapter_state} · ${pairedCount} 台已绑定`;
+        if (snapshot.active_pairing && blePairDialog.open && activePairBLEId === snapshot.active_pairing.ble_identifier) {
+          byId("ble-pair-hint").textContent = `请输入设备屏幕上的 6 位数字验证码（剩余 ${snapshot.active_pairing.remaining_seconds} 秒 · 剩余 ${snapshot.active_pairing.attempts_remaining} 次尝试机会）。`;
+        }
+      }
+      async function refreshBluetooth() {
+        if (bluetoothBusy) return;
+        try {
+          const response = await fetch("/v1/bluetooth", {cache:"no-store"});
+          if (!response.ok) throw new Error();
+          if (!bluetoothBusy) renderBluetooth(await response.json());
+        } catch (_) {
+          byId("bluetooth-sync").textContent = "蓝牙状态暂不可用";
+        }
+      }
+      byId("bluetooth-enabled").addEventListener("change", async event => {
+        if (bluetoothBusy) return;
+        bluetoothBusy = true;
+        const enabled = event.target.checked;
+        byId("bluetooth-result").textContent = enabled ? "正在开启蓝牙连接…" : "正在关闭并断开蓝牙连接…";
+        try {
+          const response = await fetch("/v1/bluetooth", {method:"PATCH", headers:{"Content-Type":"application/json"}, body:JSON.stringify({enabled})});
+          if (!response.ok) throw new Error((await response.text()).trim());
+          bluetoothBusy = false;
+          renderBluetooth(await response.json());
+          byId("bluetooth-result").textContent = enabled ? "蓝牙设备连接已开启。" : "蓝牙设备连接已关闭。";
+        } catch (error) {
+          bluetoothBusy = false;
+          await refreshBluetooth();
+          byId("bluetooth-result").textContent = `设置失败：${error.message}`;
+        } finally { bluetoothBusy = false; }
+        await refreshDevices();
+      });
+      byId("bluetooth-scan-btn").addEventListener("click", async () => {
+        if (bluetoothBusy) return;
+        bluetoothBusy = true;
+        byId("bluetooth-scan-btn").disabled = true;
+        byId("bluetooth-result").textContent = "正在开启 30 秒蓝牙搜索…";
+        try {
+          const response = await fetch("/v1/bluetooth/scan", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({active:true})});
+          if (!response.ok) throw new Error((await response.text()).trim());
+          bluetoothBusy = false;
+          renderBluetooth(await response.json());
+          byId("bluetooth-result").textContent = "正在搜索附近的 AgentMate 设备，请保持设备通电。";
+        } catch (error) {
+          bluetoothBusy = false;
+          await refreshBluetooth();
+          byId("bluetooth-result").textContent = `搜索失败：${error.message}`;
+        } finally { bluetoothBusy = false; }
+      });
+      byId("bluetooth-devices").addEventListener("click", async event => {
+        const pairBtn = event.target.closest("button[data-ble-pair]");
+        if (pairBtn && !bluetoothBusy) {
+          const bleId = pairBtn.dataset.blePair;
+          bluetoothBusy = true;
+          pairBtn.disabled = true;
+          byId("bluetooth-result").textContent = "正在连接设备并拉起屏幕 6 位验证码…";
+          try {
+            const response = await fetch("/v1/bluetooth/pair/start", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ble_identifier:bleId})});
+            if (!response.ok) throw new Error((await response.text()).trim());
+            const session = await response.json();
+            activePairBLEId = session.ble_identifier || bleId;
+            byId("ble-pair-device").textContent = `${session.name || pairBtn.dataset.bleName || "AgentMate"} · ${(session.device_id || "").slice(-8)}`;
+            byId("ble-pair-hint").textContent = `请输入设备屏幕上的 6 位数字验证码（剩余 ${session.remaining_seconds} 秒 · 剩余 ${session.attempts_remaining} 次尝试机会）。`;
+            blePairCode.value = "";
+            blePairCode.disabled = false;
+            blePairSubmit.disabled = false;
+            blePairResult.textContent = "";
+            byId("bluetooth-result").textContent = "";
+            blePairDialog.showModal();
+            blePairCode.focus();
+          } catch (error) {
+            byId("bluetooth-result").textContent = `无法发起绑定：${error.message}`;
+          } finally {
+            bluetoothBusy = false;
+            await refreshBluetooth();
+          }
+          return;
+        }
+        const unpairBtn = event.target.closest("button[data-ble-unpair]");
+        if (unpairBtn && !bluetoothBusy) {
+          const devId = unpairBtn.dataset.bleUnpair;
+          if (!confirm(`确定解除设备 ${devId.slice(-8)} 的蓝牙绑定？解除后需重新输入屏幕 6 位验证码才能使用蓝牙连接。`)) return;
+          bluetoothBusy = true;
+          unpairBtn.disabled = true;
+          try {
+            const response = await fetch(`/v1/devices/${devId}/pair`, {method:"DELETE"});
+            if (!response.ok) throw new Error((await response.text()).trim());
+            byId("bluetooth-result").textContent = "已解除蓝牙绑定。";
+          } catch (error) {
+            byId("bluetooth-result").textContent = `解除绑定失败：${error.message}`;
+          } finally {
+            bluetoothBusy = false;
+            await refreshBluetooth();
+            await refreshDevices();
+          }
+        }
+      });
+      byId("ble-pair-close").addEventListener("click", async () => {
+        blePairDialog.close();
+        if (activePairBLEId) {
+          activePairBLEId = "";
+          try { await fetch("/v1/bluetooth/pair/cancel", {method:"POST", headers:{"Content-Type":"application/json"}, body:"{}"}); } catch (_) {}
+          await refreshBluetooth();
+        }
+      });
+      byId("ble-pair-form").addEventListener("submit", async event => {
+        event.preventDefault();
+        const code = (blePairCode.value || "").trim();
+        if (!/^[0-9]{6}$/.test(code)) {
+          blePairResult.textContent = "请输入完整的 6 位数字验证码（包含开头的 0）。";
+          return;
+        }
+        blePairCode.disabled = true;
+        blePairSubmit.disabled = true;
+        blePairResult.textContent = "正在执行安全数字验证…";
+        try {
+          const response = await fetch("/v1/bluetooth/pair/confirm", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({ble_identifier:activePairBLEId, code})});
+          if (!response.ok) {
+            let detail = (await response.text()).trim();
+            let remaining = null;
+            try {
+              const parsed = JSON.parse(detail);
+              detail = parsed.error || detail;
+              if (Number.isInteger(parsed.attempts_remaining)) remaining = parsed.attempts_remaining;
+            } catch (_) {}
+            if (response.status === 422 && remaining && remaining > 0) {
+              blePairResult.textContent = `验证码不正确，还剩 ${remaining} 次尝试机会。`;
+              blePairCode.disabled = false;
+              blePairSubmit.disabled = false;
+              blePairCode.select();
+              return;
+            }
+            activePairBLEId = "";
+            blePairResult.textContent = `绑定失败：${detail}`;
+            return;
+          }
+          activePairBLEId = "";
+          blePairDialog.close();
+          byId("bluetooth-result").textContent = "蓝牙绑定成功！已保存安全密钥，若未插有线将自动建立加密连接。";
+          await refreshBluetooth();
+          await refreshDevices();
+        } catch (error) {
+          blePairCode.disabled = false;
+          blePairSubmit.disabled = false;
+          blePairResult.textContent = `验证请求失败：${error.message}`;
+        }
       });
       let peripheralSaving=false;
       function renderPeripherals(snapshot) {
@@ -883,6 +1113,7 @@
           return;
         }
         if (action) {
+          if (action === "unpair" && !confirm(`确定解除设备 ${device.device_id.slice(-8)} 的蓝牙绑定？`)) return;
           const key = button.dataset.deviceId;
           deviceOperations.set(key, action);
           deviceMessages.delete(key);
@@ -1558,6 +1789,7 @@
             renderUsage(null);
           }
           await refreshSerialPorts();
+          await refreshBluetooth();
           await refreshDevices();
           await refreshPeripherals();
           const runtimeResponse = await fetch("/v1/runtime", {cache:"no-store"});

@@ -107,6 +107,7 @@ Daemon options:
  -hook-listen ADDRESS   Windows loopback hooks (default 127.0.0.1:8768)
  -device-ports PORTS    Selected serial ports; default uses saved selection (none initially)
  -devices-enabled BOOL Enable local devices (default true)
+ -bluetooth-enabled BOOL Enable Bluetooth device connections (default true)
  -session-timeout TIME  Override configured session inactivity timeout (default 5m)
  -log-level LEVEL      debug, info, warn, error
  -log-file PATH        Private runtime log
@@ -145,6 +146,7 @@ func runDaemon(args []string) {
 	levelName := fs.String("log-level", "info", "log level")
 	ports := fs.String("device-ports", "", "comma-separated serial ports")
 	devicesEnabled := fs.Bool("devices-enabled", true, "enable local devices")
+	bluetoothEnabled := fs.Bool("bluetooth-enabled", true, "enable Bluetooth device connections")
 	background := fs.Bool("background", false, "detach console")
 	logFile := fs.String("log-file", "", "private runtime log")
 	_ = fs.Parse(args)
@@ -200,6 +202,10 @@ func runDaemon(args []string) {
 			}
 			if f.Name == "devices-enabled" {
 				cfg.DevicesEnabled = *devicesEnabled
+			}
+			if f.Name == "bluetooth-enabled" {
+				v := *bluetoothEnabled
+				cfg.BluetoothEnabled = &v
 			}
 			if f.Name == "device-ports" {
 				cfg.DevicePorts = []string{}
@@ -288,6 +294,9 @@ func serveUnified(parent context.Context, home, configPath string, cfg nodeconfi
 		devices, err = device.New(manager, manager.Usage(), logger, cfg.DevicePorts)
 		if err != nil {
 			return err
+		}
+		if err = devices.ConfigureBluetooth(cfg.NodeID, filepath.Join(filepath.Dir(configPath), "devices.json"), cfg.BluetoothActive(), device.NewSystemBLECentral(logger)); err != nil {
+			return fmt.Errorf("initialize Bluetooth devices: %w", err)
 		}
 		devices.SetPeripherals(peripherals)
 		devicesDone = make(chan struct{})

@@ -89,11 +89,31 @@ func (m *Manager) Eject(ctx context.Context, id string) error {
 		c := m.byID[id]
 		if c == nil {
 			_, known := m.history[id]
+			hasPaired := false
+			if m.paired != nil {
+				_, hasPaired = m.paired.Get(id)
+			}
 			m.mu.Unlock()
-			if known {
+			if known || hasPaired {
 				return ErrOffline
 			}
 			return ErrNotFound
+		}
+		if c.transportKind() == TransportBLE {
+			m.blePaused[id] = true
+			m.logger.Info("Bluetooth device release requested", "device_id", id)
+			c.cancel()
+			go c.interrupt()
+			m.mu.Unlock()
+			select {
+			case <-c.done:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if c.closeErr != nil {
+				return fmt.Errorf("close Bluetooth device link: %w", c.closeErr)
+			}
+			return nil
 		}
 		port = c.port
 		if m.byPort[port] != c || m.paused[port] != nil {
@@ -129,9 +149,25 @@ func (m *Manager) Reconnect(id string) error {
 		return ErrConflict
 	}
 	_, known := m.history[id]
-	if !known && m.byID[id] == nil {
+	hasPaired := false
+	var pairedBLEID string
+	if m.paired != nil {
+		if rec, ok := m.paired.Get(id); ok {
+			hasPaired = true
+			pairedBLEID = rec.BLEIdentifier
+		}
+	}
+	if !known && !hasPaired && m.byID[id] == nil {
 		m.mu.Unlock()
 		return ErrNotFound
+	}
+	if m.blePaused[id] {
+		delete(m.blePaused, id)
+		if pairedBLEID != "" {
+			delete(m.bleAttempts, pairedBLEID)
+			delete(m.bleNextAttempt, pairedBLEID)
+		}
+		m.logger.Info("Bluetooth pause cleared", "device_id", id, "reason", "user_request")
 	}
 	for _, p := range m.paused {
 		if p.id == id && (!p.finished() || p.error() != nil) {
@@ -256,10 +292,19 @@ func (c *connection) finish() {
 		c.closeErr = client.close()
 	}
 	m := c.mgr
+	isBLE := c.transportKind() == TransportBLE
 	m.mu.Lock()
-	current := m.byPort[c.port] == c
-	if current {
-		delete(m.byPort, c.port)
+	var current bool
+	if isBLE {
+		current = m.byBLE[c.bleID] == c
+		if current {
+			delete(m.byBLE, c.bleID)
+		}
+	} else {
+		current = m.byPort[c.port] == c
+		if current {
+			delete(m.byPort, c.port)
+		}
 	}
 	c.jobPending = false
 	for {
@@ -280,22 +325,35 @@ func (c *connection) finish() {
 		}
 	}
 drained:
+	id, previous := c.status.DeviceID, c.status.State
 	backoff := time.Duration(0)
-	if current && m.paused[c.port] == nil {
-		m.attempts[c.port]++
-		shift := m.attempts[c.port] - 1
-		if shift > 4 {
-			shift = 4
+	if isBLE {
+		if current && !c.preempted && !m.blePaused[id] {
+			m.bleAttempts[c.bleID]++
+			shift := m.bleAttempts[c.bleID] - 1
+			if shift > 4 {
+				shift = 4
+			}
+			backoff = time.Duration(1<<shift) * time.Second
+			m.bleNextAttempt[c.bleID] = time.Now().Add(backoff)
 		}
-		backoff = time.Duration(1<<shift) * time.Second
-		m.nextAttempt[c.port] = time.Now().Add(backoff)
-		if m.nextAttempt[c.port].Before(c.retryAfter) {
-			m.nextAttempt[c.port] = c.retryAfter
-			backoff = time.Until(c.retryAfter)
+	} else {
+		if current && m.paused[c.port] == nil {
+			m.attempts[c.port]++
+			shift := m.attempts[c.port] - 1
+			if shift > 4 {
+				shift = 4
+			}
+			backoff = time.Duration(1<<shift) * time.Second
+			m.nextAttempt[c.port] = time.Now().Add(backoff)
+			if m.nextAttempt[c.port].Before(c.retryAfter) {
+				m.nextAttempt[c.port] = c.retryAfter
+				backoff = time.Until(c.retryAfter)
+			}
 		}
 	}
-	id, previous := c.status.DeviceID, c.status.State
-	if m.byID[id] == c {
+	wasActive := m.byID[id] == c
+	if wasActive {
 		delete(m.byID, id)
 		c.status.State = "offline"
 		c.remember()
@@ -303,9 +361,29 @@ drained:
 	if c.done != nil {
 		close(c.done)
 	}
-	p := m.paused[c.port]
-	released := p != nil && p.worker == c && c.closeErr == nil
+	var p *portPause
+	var released bool
+	if isBLE {
+		released = m.blePaused[id] && c.closeErr == nil
+	} else {
+		p = m.paused[c.port]
+		released = p != nil && p.worker == c && c.closeErr == nil
+	}
+	shouldWakeBLE := !isBLE && wasActive && m.bleEnabled && m.paired != nil
 	m.mu.Unlock()
+	if isBLE {
+		m.logger.Debug("Bluetooth connection closed", "ble_id", c.bleID, "device_id", id, "backoff_sec", int(backoff/time.Second))
+		if c.preempted {
+			m.logger.Info("Bluetooth connection closed after wired handoff", "device_id", id)
+		} else if released {
+			m.logger.Info("Bluetooth device released", "device_id", id)
+		} else if c.closeErr != nil {
+			m.logger.Warn("Bluetooth close failed", "ble_id", c.bleID, "error", c.closeErr)
+		} else if current && wasActive && id != "" && previous != "offline" {
+			m.logger.Info("device state changed", "device_id", id, "ble_id", c.bleID, "from", previous, "to", "offline", "reason", "connection_closed")
+		}
+		return
+	}
 	m.logger.Debug("device connection closed", "port", c.port, "device_id", id, "backoff_sec", int(backoff/time.Second))
 	if released {
 		m.logger.Info("device released", "device_id", p.id, "port", c.port)
@@ -313,5 +391,8 @@ drained:
 		m.logger.Warn("device serial close failed", "port", c.port, "error", c.closeErr)
 	} else if current && id != "" && previous != "offline" {
 		m.logger.Info("device state changed", "device_id", id, "port", c.port, "from", previous, "to", "offline", "reason", "connection_closed")
+	}
+	if shouldWakeBLE {
+		m.wakeScan()
 	}
 }

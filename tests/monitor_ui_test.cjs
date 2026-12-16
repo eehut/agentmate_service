@@ -79,6 +79,10 @@ let serialState = {enabled:true,configurable:true,selected_ports:[],ports:[
   {name:'<img src=x onerror=alert(1)>',present:true,selected:false,state:'idle'}
 ]};
 let rejectSerial = false, serialGate = null;
+let bluetoothState = {supported:true,enabled:true,configurable:true,can_pair:true,adapter_state:'powered_on',scanning:false,devices:[
+  {ble_identifier:'BLE-UUID-1',name:'AGM-C3-4FA2',rssi:-51,paired:false,state:'discovered'}
+]};
+let bleAttemptsLeft = 3;
 let sessions = [
   {provider:'codex',session_id:'same-id',host_label:'LOCAL',session_short_name:'S1',state:'working',project:'local',last_event_at:stamp,context_usage:{used_percent:0,used_tokens:0,window_tokens:100}},
   {provider:'claude',session_id:'permission',host_label:'LOCAL',state:'permission_required',project:'<img src=x onerror=alert(1)>',last_event_at:stamp,last_message:'<script>unsafe</script>',last_task:{status:'failed',message:'test error',finished_at:stamp}},
@@ -140,6 +144,31 @@ const context = vm.createContext({TextDecoder,document:{title:'',getElementById:
       serialState = {...serialState,selected_ports:selected,ports:serialState.ports.map(port=>({...port,selected:selected.includes(port.name),state:selected.includes(port.name)?'waiting':'idle'}))};
     }
     body=serialState;
+  }
+  if (url === '/v1/bluetooth') {
+    if (options.method === 'PATCH') {
+      bluetoothState = {...bluetoothState, enabled:Boolean(JSON.parse(options.body).enabled), scanning:false};
+    }
+    body=bluetoothState;
+  }
+  if (url === '/v1/bluetooth/scan') {
+    bluetoothState = {...bluetoothState, scanning:Boolean(JSON.parse(options.body).active)};
+    body=bluetoothState;
+  }
+  if (url === '/v1/bluetooth/pair/start') {
+    bleAttemptsLeft = 3;
+    const req = JSON.parse(options.body);
+    return {ok:true,status:200,json:async()=>({ble_identifier:req.ble_identifier,device_id:'4'.repeat(32),model:'AGM-C3',name:'AGM-C3-4FA2',remaining_seconds:120,attempts_remaining:3})};
+  }
+  if (url === '/v1/bluetooth/pair/confirm') {
+    const req = JSON.parse(options.body);
+    if (req.code !== '048219') {
+      bleAttemptsLeft--;
+      const errBody = JSON.stringify({error:'incorrect 6-digit verification code',attempts_remaining:bleAttemptsLeft});
+      return {ok:false,status:422,text:async()=>errBody};
+    }
+    bluetoothState = {...bluetoothState, devices:[{ble_identifier:req.ble_identifier,device_id:'4'.repeat(32),model:'AGM-C3',name:'AGM-C3-4FA2',rssi:-51,paired:true,state:'standby_wired',suppressed_by_wired:true}]};
+    return {ok:true,status:200,json:async()=>({device_id:'4'.repeat(32)})};
   }
   if (url === '/v1/peripherals/display') {
     peripheralState={...peripheralState,selected_ids:JSON.parse(options.body).selected_ids};
@@ -467,5 +496,23 @@ const switchView = async view => { await tabs.fire('click',tabs.children.find(x=
   runtime={local:{providers:[]},sources:[],clients:[]}; await intervals[1]();
   assert.equal(byId('server-add').hidden,true,'hide unavailable source writes');
   assert.equal(byId('session-settings').hidden,true);
+  // Verify Bluetooth discovery, 6-digit numeric verification dialog, wrong-PIN retry count, and wired-standby state.
+  await byId('bluetooth-scan-btn').fire('click');
+  assert.match(byId('bluetooth-scan-btn').textContent,/正在搜索/);
+  const pairStartBtn = byId('bluetooth-devices').querySelectorAll('button').find(x=>x.dataset.blePair==='BLE-UUID-1');
+  assert.ok(pairStartBtn,'discovered unpaired BLE device offers numeric verification pairing');
+  await byId('bluetooth-devices').fire('click',pairStartBtn);
+  assert.equal(byId('ble-pair-dialog').open,true);
+  byId('ble-pair-code').value='12345';
+  await byId('ble-pair-form').fire('submit');
+  assert.match(byId('ble-pair-result').textContent,/6 位数字/,'reject incomplete PIN locally');
+  byId('ble-pair-code').value='999999';
+  await byId('ble-pair-form').fire('submit');
+  assert.match(byId('ble-pair-result').textContent,/还剩 2 次/,'surface remaining attempts on mismatch');
+  assert.equal(byId('ble-pair-dialog').open,true);
+  byId('ble-pair-code').value='048219';
+  await byId('ble-pair-form').fire('submit');
+  assert.equal(byId('ble-pair-dialog').open,false,'close modal after SPAKE2 verification succeeds');
+  assert.match(byId('bluetooth-devices').textContent,/有线连接使用中（蓝牙待命）/,'reflect wired-first standby state');
   console.log('Monitor panel behavior passed');
 })().catch(error=>{console.error(error);process.exitCode=1;});

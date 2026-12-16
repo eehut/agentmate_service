@@ -55,6 +55,8 @@ func (m *Manager) firmwareView(s Status) FirmwareUpdateView {
 		v.UnsupportedReason = "firmware releases unavailable for this device model"
 	case !firmware.ValidVersion(s.Firmware):
 		v.UnsupportedReason = "current device firmware version is not supported"
+	case s.Transport == string(TransportBLE):
+		v.UnsupportedReason = "connect via USB serial cable to upgrade device firmware"
 	case s.OTA == nil:
 		v.UnsupportedReason = "device requires a base firmware with serial OTA support"
 	case s.State != "online" || m.upgradeActive(s.DeviceID):

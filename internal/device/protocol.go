@@ -23,6 +23,7 @@ type hello struct {
 
 type atClient struct {
 	port      serial.Port
+	ble       *bleSession
 	logger    *slog.Logger
 	closeOnce sync.Once
 	closeErr  error
@@ -45,8 +46,35 @@ func openPort(name string, logger *slog.Logger) (*atClient, error) {
 	return &atClient{port: port, logger: logger}, nil
 }
 func (c *atClient) close() error {
-	c.closeOnce.Do(func() { c.closeErr = c.port.Close() })
+	c.closeOnce.Do(func() {
+		if c.ble != nil {
+			c.closeErr = c.ble.close()
+		} else if c.port != nil {
+			c.closeErr = c.port.Close()
+		}
+	})
 	return c.closeErr
+}
+
+func (c *atClient) resetInput() error {
+	if c.ble != nil {
+		return c.ble.resetInput()
+	}
+	return c.port.ResetInputBuffer()
+}
+
+func (c *atClient) enableEncryption(h2dKey, d2hKey []byte) error {
+	if c.ble == nil {
+		return nil
+	}
+	return c.ble.enableEncryption(h2dKey, d2hKey)
+}
+
+func (c *atClient) clockToleranceMillis() int64 {
+	if c.ble != nil {
+		return 250
+	}
+	return 100
 }
 
 func (c *atClient) command(line string, timeout time.Duration) ([]string, error) {
@@ -80,20 +108,34 @@ func (c *atClient) doCommand(line string, timeout time.Duration) ([]string, erro
 		}
 	}
 	deadline := time.Now().Add(timeout)
-	data := []byte(line + "\r\n")
-	for len(data) > 0 {
-		n, err := c.port.Write(data)
-		if err != nil {
-			return nil, fmt.Errorf("write AT command: %w", err)
+	if c.ble != nil {
+		if err := c.ble.writeLine(line, deadline); err != nil {
+			return nil, err
 		}
-		if n == 0 || time.Now().After(deadline) {
-			return nil, errors.New("AT write timeout")
+	} else {
+		data := []byte(line + "\r\n")
+		for len(data) > 0 {
+			n, err := c.port.Write(data)
+			if err != nil {
+				return nil, fmt.Errorf("write AT command: %w", err)
+			}
+			if n == 0 || time.Now().After(deadline) {
+				return nil, errors.New("AT write timeout")
+			}
+			data = data[n:]
 		}
-		data = data[n:]
 	}
 	var lines []string
 	for time.Now().Before(deadline) {
-		response, err := c.readLine(deadline)
+		var (
+			response string
+			err      error
+		)
+		if c.ble != nil {
+			response, err = c.ble.readLine(deadline)
+		} else {
+			response, err = c.readLine(deadline)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -208,16 +250,25 @@ func parseHello(lines []string, serverNonce string) (hello, error) {
 	return hello{ID: f[3], Model: f[4], Firmware: f[5], Sessions: sessions, Usage: usage, Mode: f[8]}, nil
 }
 
-func (c *atClient) handshake() (hello, error) {
+func (c *atClient) handshakeWithNonce() (hello, string, error) {
 	nonce, err := randomHex(16)
 	if err != nil {
-		return hello{}, err
+		return hello{}, "", err
 	}
 	lines, err := c.command("AT+HELLO=2,"+nonce, 2*time.Second)
 	if err != nil {
-		return hello{}, err
+		return hello{}, "", err
 	}
-	return parseHello(lines, nonce)
+	h, err := parseHello(lines, nonce)
+	if err != nil {
+		return hello{}, "", err
+	}
+	return h, nonce, nil
+}
+
+func (c *atClient) handshake() (hello, error) {
+	h, _, err := c.handshakeWithNonce()
+	return h, err
 }
 
 func (c *atClient) probe() (hello, error) {
@@ -226,7 +277,7 @@ func (c *atClient) probe() (hello, error) {
 		return h, nil
 	}
 	time.Sleep(200 * time.Millisecond)
-	if resetErr := c.port.ResetInputBuffer(); resetErr != nil {
+	if resetErr := c.resetInput(); resetErr != nil {
 		return hello{}, fmt.Errorf("reset serial input after HELLO failure: %w", resetErr)
 	}
 	h, err = c.handshake()

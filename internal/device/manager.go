@@ -20,21 +20,26 @@ import (
 )
 
 type Status struct {
-	FirmwareUpdate  *FirmwareUpdateView `json:"firmware_update,omitempty"`
-	ClockTheme      string              `json:"clock_theme,omitempty"`
-	ClockRGB        *ClockRGB           `json:"clock_rgb,omitempty"`
-	OTA             *OTAStatus          `json:"ota,omitempty"`
-	Upgrade         *UpgradeOperation   `json:"upgrade,omitempty"`
-	DeviceID        string              `json:"device_id"`
-	Port            string              `json:"port"`
-	Model           string              `json:"model,omitempty"`
-	Firmware        string              `json:"firmware,omitempty"`
-	State           string              `json:"state"`
-	MaxSessions     int                 `json:"max_sessions,omitempty"`
-	MaxUsageEntries int                 `json:"max_usage_entries,omitempty"`
-	LastHeartbeatAt *time.Time          `json:"last_heartbeat_at,omitempty"`
-	Error           string              `json:"error,omitempty"`
-	Settings        map[string]int      `json:"settings,omitempty"`
+	FirmwareUpdate      *FirmwareUpdateView `json:"firmware_update,omitempty"`
+	ClockTheme          string              `json:"clock_theme,omitempty"`
+	ClockRGB            *ClockRGB           `json:"clock_rgb,omitempty"`
+	OTA                 *OTAStatus          `json:"ota,omitempty"`
+	Upgrade             *UpgradeOperation   `json:"upgrade,omitempty"`
+	DeviceID            string              `json:"device_id"`
+	Port                string              `json:"port"`
+	Transport           string              `json:"transport,omitempty"`
+	BLEIdentifier       string              `json:"ble_identifier,omitempty"`
+	RSSI                *int                `json:"rssi,omitempty"`
+	Paired              bool                `json:"paired,omitempty"`
+	AlternateTransports []string            `json:"alternate_transports,omitempty"`
+	Model               string              `json:"model,omitempty"`
+	Firmware            string              `json:"firmware,omitempty"`
+	State               string              `json:"state"`
+	MaxSessions         int                 `json:"max_sessions,omitempty"`
+	MaxUsageEntries     int                 `json:"max_usage_entries,omitempty"`
+	LastHeartbeatAt     *time.Time          `json:"last_heartbeat_at,omitempty"`
+	Error               string              `json:"error,omitempty"`
+	Settings            map[string]int      `json:"settings,omitempty"`
 }
 
 // deviceRecord stores device identity and observations, never a serial path.
@@ -64,14 +69,20 @@ func (r deviceRecord) status() Status {
 // observations from a newer connection, even when the port has changed identity.
 func (c *connection) remember() {
 	m, s := c.mgr, c.status
-	if s.DeviceID == "" {
+	if s.DeviceID == "" || c.preempted {
 		return
 	}
 	if other := m.byID[s.DeviceID]; other != nil && other != c {
 		return
 	}
-	if other := m.byPort[c.port]; other != nil && other != c {
-		return
+	if c.transportKind() == TransportBLE {
+		if other := m.byBLE[c.bleID]; other != nil && other != c {
+			return
+		}
+	} else {
+		if other := m.byPort[c.port]; other != nil && other != c {
+			return
+		}
 	}
 	m.history[s.DeviceID] = deviceRecord{ClockTheme: s.ClockTheme, ClockRGB: cloneClockRGB(s.ClockRGB), OTA: s.OTA, DeviceID: s.DeviceID, Model: s.Model, Firmware: s.Firmware,
 		State: s.State, MaxSessions: s.MaxSessions, MaxUsageEntries: s.MaxUsageEntries,
@@ -92,7 +103,11 @@ type connection struct {
 	lastBattery      string
 	lastBatterySync  time.Time
 	mgr              *Manager
+	transport        TransportKind
 	port             string
+	bleID            string
+	bleName          string
+	preempted        bool
 	client           *atClient
 	status           Status
 	jobs             chan job
@@ -118,6 +133,14 @@ type connection struct {
 	closeErr         error     // Published when done closes.
 	retryAfter       time.Time // Worker-owned quarantine after an ambiguous binary failure.
 }
+
+func (c *connection) transportKind() TransportKind {
+	if c.transport == TransportBLE || c.bleID != "" || (c.client != nil && c.client.ble != nil) {
+		return TransportBLE
+	}
+	return TransportSerial
+}
+
 type SessionSource interface {
 	Snapshot() model.Status
 	SubscribeChanges() <-chan service.Change
@@ -157,6 +180,16 @@ type Manager struct {
 	discover         func([]string) ([]string, error)
 	present          func([]string) ([]string, error)
 	open             func(string, *slog.Logger) (*atClient, error)
+	serverID         string
+	paired           *PairedStore
+	ble              BLECentral
+	bleEnabled       bool
+	bleScanUntil     time.Time
+	byBLE            map[string]*connection
+	bleNextAttempt   map[string]time.Time
+	bleAttempts      map[string]int
+	blePaused        map[string]bool
+	activePair       *blePairingSession
 }
 
 func New(sessions SessionSource, usage usageSource, logger *slog.Logger, ports []string) (*Manager, error) {
@@ -164,7 +197,14 @@ func New(sessions SessionSource, usage usageSource, logger *slog.Logger, ports [
 	if err != nil {
 		return nil, err
 	}
+	store, _ := NewPairedStore("")
 	m := &Manager{logger: logger, sessions: sessions, usage: usage, epoch: epoch, ports: selectedPorts(ports), byPort: map[string]*connection{}, byID: map[string]*connection{}, history: map[string]deviceRecord{}, sessionKeys: map[string]string{}, nextAttempt: map[string]time.Time{}, attempts: map[string]int{}, syncIDs: map[string]uint64{}, usageIDs: map[string]uint64{}, location: newHostTimezone().location}
+	m.paired = store
+	m.ble = unsupportedBLECentral{}
+	m.byBLE = make(map[string]*connection)
+	m.bleNextAttempt = make(map[string]time.Time)
+	m.bleAttempts = make(map[string]int)
+	m.blePaused = make(map[string]bool)
 	m.firmwareReleases = firmware.NewRepositoryClient()
 	m.firmwareChecks = make(map[string]*firmwareCheck)
 	m.upgrades = make(map[string]*upgradeTask)
@@ -186,10 +226,35 @@ func (m *Manager) subscribe() {
 		m.changes = m.sessions.SubscribeChanges()
 	}
 }
+func (m *Manager) decoratePairingLocked(s Status) Status {
+	if m.paired != nil {
+		if rec, ok := m.paired.Get(s.DeviceID); ok && rec.LTKHex != "" {
+			s.Paired = true
+			if s.BLEIdentifier == "" && rec.BLEIdentifier != "" {
+				s.BLEIdentifier = rec.BLEIdentifier
+			}
+			if s.Model == "" && rec.Model != "" {
+				s.Model = rec.Model
+			}
+		}
+	}
+	if s.Port != "" && s.Transport == "" {
+		s.Transport = string(TransportSerial)
+	}
+	if s.Transport == string(TransportSerial) && s.Paired {
+		s.AlternateTransports = []string{"ble_standby"}
+	}
+	if s.Transport != string(TransportSerial) && m.blePaused[s.DeviceID] && m.byID[s.DeviceID] == nil {
+		s.State = "released"
+	}
+	return s
+}
+
 func (m *Manager) List() []Status {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	items := make([]Status, 0, len(m.history)+len(m.byID))
+	seen := make(map[string]bool, len(m.history)+len(m.byID))
 	for id, record := range m.history {
 		s := record.status()
 		if c := m.byID[id]; c != nil {
@@ -197,16 +262,35 @@ func (m *Manager) List() []Status {
 		}
 		s.Settings = cloneSettings(s.Settings)
 		s.ClockRGB = cloneClockRGB(s.ClockRGB)
-		s = m.upgradeStatus(m.pausedStatus(s))
+		s = m.upgradeStatus(m.decoratePairingLocked(m.pausedStatus(s)))
 		items = append(items, s)
+		seen[id] = true
 	}
 	for id, c := range m.byID {
-		if _, ok := m.history[id]; !ok {
+		if !seen[id] {
 			s := c.status
 			s.Settings = cloneSettings(s.Settings)
 			s.ClockRGB = cloneClockRGB(s.ClockRGB)
-			s = m.upgradeStatus(m.pausedStatus(s))
+			s = m.upgradeStatus(m.decoratePairingLocked(m.pausedStatus(s)))
 			items = append(items, s)
+			seen[id] = true
+		}
+	}
+	if m.paired != nil {
+		for _, rec := range m.paired.List() {
+			if rec.LTKHex == "" || seen[rec.DeviceID] {
+				continue
+			}
+			s := Status{
+				DeviceID:      rec.DeviceID,
+				Model:         rec.Model,
+				BLEIdentifier: rec.BLEIdentifier,
+				Paired:        true,
+				State:         "offline",
+			}
+			s = m.upgradeStatus(m.decoratePairingLocked(m.pausedStatus(s)))
+			items = append(items, s)
+			seen[rec.DeviceID] = true
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].DeviceID < items[j].DeviceID })
@@ -233,7 +317,7 @@ func (m *Manager) Queue(id string, j job) error {
 	if c == nil {
 		return ErrOffline
 	}
-	if m.paused[c.port] != nil || m.upgradeActive(id) {
+	if (c.transportKind() == TransportSerial && m.paused[c.port] != nil) || (c.transportKind() == TransportBLE && m.blePaused[id]) || m.upgradeActive(id) {
 		return ErrConflict
 	}
 	if c.jobPending {
@@ -294,18 +378,26 @@ func (m *Manager) Run(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
+			m.CancelBLEPairing()
 			m.mu.Lock()
 			m.closing = true
-			connections := make([]*connection, 0, len(m.byPort))
+			connections := make([]*connection, 0, len(m.byPort)+len(m.byBLE))
 			for _, c := range m.byPort {
 				connections = append(connections, c)
 			}
+			for _, c := range m.byBLE {
+				connections = append(connections, c)
+			}
+			central := m.ble
 			m.mu.Unlock()
 			for _, c := range connections {
 				go c.interrupt()
 			}
 			for _, c := range connections {
 				<-c.done
+			}
+			if central != nil {
+				_ = central.Close()
 			}
 			m.downloads.Wait()
 			return
@@ -325,11 +417,18 @@ func (m *Manager) Run(ctx context.Context) {
 				default:
 				}
 			}
+			for _, c := range m.byBLE {
+				select {
+				case c.changes <- change:
+				default:
+				}
+			}
 			m.mu.Unlock()
 		}
 	}
 }
 func (m *Manager) scan(ctx context.Context) {
+	defer m.scanBLE(ctx)
 	present, presenceKnown := m.refreshPortPresence()
 	m.mu.Lock()
 	selected := append([]string{}, m.ports...)
@@ -404,16 +503,26 @@ func (c *connection) setState(state, problem string) {
 	}
 	m := c.mgr
 	m.mu.Lock()
+	if c.preempted {
+		m.mu.Unlock()
+		return
+	}
 	previous := c.status.State
 	c.status.State = state
 	c.status.Error = problem
 	c.remember()
-	deviceID, port := c.status.DeviceID, c.port
+	deviceID, port, bleID := c.status.DeviceID, c.port, c.bleID
 	m.mu.Unlock()
 	if previous == state && problem == "" {
 		return
 	}
-	attrs := []any{"port", port, "from", previous, "to", state}
+	var attrs []any
+	if port != "" {
+		attrs = append(attrs, "port", port)
+	} else if bleID != "" {
+		attrs = append(attrs, "ble_id", bleID)
+	}
+	attrs = append(attrs, "from", previous, "to", state)
 	if deviceID != "" {
 		attrs = append([]any{"device_id", deviceID}, attrs...)
 	}
@@ -469,14 +578,21 @@ func (c *connection) run(ctx context.Context) {
 	c.status.Firmware = h.Firmware
 	c.status.MaxSessions = h.Sessions
 	c.status.MaxUsageEntries = h.Usage
+	c.status.Transport = string(TransportSerial)
 	c.mgr.logger.Info("device discovered", "device_id", h.ID, "port", c.port, "model", h.Model, "firmware", h.Firmware, "sessions", h.Sessions)
+	var preemptedBLE *connection
 	if other := c.mgr.byID[h.ID]; other != nil && other != c {
-		c.mgr.mu.Unlock()
-		c.mgr.logger.Warn("duplicate device ID", "device_id", h.ID, "port", c.port)
-		c.setState("conflict", "duplicate device ID")
-		return
+		if other.transportKind() == TransportBLE {
+			other.preempted = true
+			preemptedBLE = other
+		} else {
+			c.mgr.mu.Unlock()
+			c.mgr.logger.Warn("duplicate device ID", "device_id", h.ID, "port", c.port)
+			c.setState("conflict", "duplicate device ID")
+			return
+		}
 	}
-	if len(c.mgr.byID) >= 4 {
+	if preemptedBLE == nil && len(c.mgr.byID) >= 4 {
 		c.mgr.mu.Unlock()
 		c.setState("capacity_reached", "online device limit reached")
 		return
@@ -484,6 +600,11 @@ func (c *connection) run(ctx context.Context) {
 	c.mgr.byID[h.ID] = c
 	c.remember()
 	c.mgr.mu.Unlock()
+	if preemptedBLE != nil {
+		c.mgr.logger.Info("wired connection preempting Bluetooth connection", "device_id", h.ID, "port", c.port)
+		preemptedBLE.cancel()
+		go preemptedBLE.interrupt()
+	}
 	for h.Mode == "FACTORY" {
 		c.setState("factory", "switch device to NORMAL mode after factory testing")
 		select {
@@ -506,6 +627,10 @@ func (c *connection) run(ctx context.Context) {
 		c.mgr.mu.Unlock()
 		c.setState("online", "")
 	}
+	c.serveLoop(ctx)
+}
+
+func (c *connection) serveLoop(ctx context.Context) {
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -740,13 +865,17 @@ func (c *connection) syncTime() error {
 		if delta < 0 {
 			delta = -delta
 		}
-		if delta <= 100 {
+		tolerance := int64(100)
+		if c.client != nil {
+			tolerance = c.client.clockToleranceMillis()
+		}
+		if delta <= tolerance {
 			c.lastTime = end
 			c.lastLocation, c.lastOffset = location, offset
 			return nil
 		}
 	}
-	return errors.New("device clock synchronization exceeded 100ms tolerance")
+	return errors.New("device clock synchronization exceeded tolerance")
 }
 func (c *connection) refreshClock() error {
 	location := c.mgr.hostLocation()
