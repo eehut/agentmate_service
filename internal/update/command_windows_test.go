@@ -59,7 +59,7 @@ func TestWindowsBackgroundRun(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		_, err := run(ctx, exe, "-test.run=^TestWindowsCommandHelper$", "agentmate-command-helper-wait")
-		if err == nil || !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("child did not respect cancellation: %v", err)
 		}
 	})

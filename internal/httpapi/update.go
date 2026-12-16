@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"agentmate/internal/update"
 )
@@ -41,6 +42,11 @@ func (s *Server) updateAction(w http.ResponseWriter, r *http.Request) {
 	if s.updates == nil {
 		http.Error(w, "service updates unavailable", 503)
 		return
+	}
+	// The panel's default write deadline is shorter than a slow release
+	// check followed by a Windows task query. Only extend these two POSTs.
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(update.ActionWriteTimeout)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		s.logger.Debug("update response deadline unavailable", "error", err)
 	}
 	if r.URL.Path == "/v1/update/check" {
 		var input *struct{}

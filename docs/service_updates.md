@@ -18,6 +18,10 @@ POST 请求必须使用 `Content-Type: application/json`，拒绝未知字段、
 
 状态响应包含 `current_version`、`platform`、`available`、`can_upgrade`，以及可选的 `checked_at`、`latest`、`check_error`、`unsupported_reason` 和 `operation`。`latest` 包含版本、固定提交、包名、SHA256 和发布说明链接。任务包含 ID、目标/原版本、阶段、开始/更新时间和可选错误；内部 PID、健康检查地址不暴露。
 
+Windows 面板通过后台查询确认登录任务、安装路径和进程 ID。查询最长 15 秒，进行中返回 `managed_check_pending: true`，此时隐藏升级按钮。轮询复用同一次查询，成功结果缓存 60 秒，失败结果缓存 15 秒。提交升级时重新查询，独立升级程序在停服前再次核验。版本查询和登录任务检查可以串行执行，更新 POST 接口的响应写入期限为 70 秒。
+
+若旧版在 Windows 上检查更新时反复出现 `powershell.exe failed: exit status 1`，且已确认是计划任务查询超时，请下载包含修复的对应架构安装包，解压后在当前用户的 PowerShell 中运行 `.\install.cmd -SkipHooks`。安装会重启服务并保留已有 hooks。重新打开本机面板，等待登录任务检查完成，再点击“检查更新”。
+
 面板将本次版本检查结果与历史升级记录分开显示。已结束的任务标为“上次升级”并显示记录时间；历史失败不会覆盖本次检查成功、发现新版本或检查失败的提示，也不会阻止再次升级。
 
 错误状态：`400` 请求格式错误；`403` 非本机同源；`409` 重复升级、版本/发布信息变化或待恢复事务；`422` 安装方式不支持自动升级；`502` 检查或准备请求失败；`503` 更新模块不可用。异步下载、安装和回退错误通过任务状态返回。
@@ -54,5 +58,11 @@ curl -b /path/to/private-cookie-file -X POST http://127.0.0.1:8765/v1/update/che
 
 - `AGENTMATE_UPDATE_LIVE=1 go test ./internal/update -run TestLivePublicReleaseRepository -count=1 -v`：读取公开仓库并下载当前平台包验证 SHA256，不安装。
 - macOS：`AGENTMATE_UPDATE_INTEGRATION=1 go test ./internal/update -run 'TestDarwin(ManagedUpgradeAndRollback|IndependentUpdater)' -count=1`：创建临时独立 LaunchAgent 验证正常升级、启动失败回退与 updater 独立生命周期，不修改正式服务。
+- Windows 在已安装并运行官方登录任务的普通用户 PowerShell 中执行以下只读检查。测试通过真实的 ScheduledTasks 和 CIM 连续核验两次 PID 与路径，记录耗时。脚本写入测试临时目录，不修改已安装程序或计划任务。
+
+```powershell
+$env:AGENTMATE_UPDATE_WINDOWS_LIVE = '1'
+go test ./internal/update -run '^TestWindowsManagedTaskLive$' -count=1 -v
+```
 
 Linux 和 Windows 的管理器命令、任务生成、权限与文件替换需在对应系统运行测试和实际用户服务验收；交叉编译不替代这些验收。

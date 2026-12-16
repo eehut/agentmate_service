@@ -25,6 +25,12 @@ import (
 var ErrConflict = errors.New("update conflict")
 var ErrUnsupported = errors.New("automatic update unsupported")
 
+const releaseCheckTimeout = 45 * time.Second
+
+// ActionWriteTimeout allows for sequential release resolution, local service
+// verification, and writing the response before the updater is activated.
+const ActionWriteTimeout = releaseCheckTimeout + commandTimeout + 10*time.Second
+
 type Operation struct {
 	ID              string    `json:"id"`
 	TargetVersion   string    `json:"target_version"`
@@ -53,6 +59,7 @@ type View struct {
 	Latest            *Release   `json:"latest,omitempty"`
 	Available         bool       `json:"available"`
 	CanUpgrade        bool       `json:"can_upgrade"`
+	ManagedPending    bool       `json:"managed_check_pending,omitempty"`
 	UnsupportedReason string     `json:"unsupported_reason,omitempty"`
 	CheckError        string     `json:"check_error,omitempty"`
 	Operation         *Operation `json:"operation,omitempty"`
@@ -68,7 +75,11 @@ type Service interface {
 }
 
 type Manager struct {
+	// Transactions and recovery are exclusive. Status readers only need
+	// mu, which is never held for network requests or service commands.
+	transaction                               sync.Mutex
 	mu                                        sync.Mutex
+	probe                                     *managedProbe
 	tasks                                     sync.WaitGroup
 	home, root, version, osName, arch, health string
 	releases                                  Releases
@@ -287,7 +298,11 @@ func (m *Manager) reconcile(startup bool) error {
 	if m.cleanedID == op.ID {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	timeout := 5 * time.Second
+	if m.osName == "windows" {
+		timeout = commandTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	if err = m.service.Cleanup(ctx, op.ID); err != nil {
 		return err
@@ -320,55 +335,72 @@ func (m *Manager) launch(ctx context.Context, op Operation) error {
 		}
 	}
 }
-func (m *Manager) snapshotLocked() View {
-	v := m.view
+func (m *Manager) currentView() View {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.view
+}
+
+func (m *Manager) snapshot(ctx context.Context, mode probeMode) View {
+	v := m.currentView()
 	op, err := m.read()
 	if err != nil {
 		v.UnsupportedReason = err.Error()
 		return v
 	}
 	v.Operation = op
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := m.managed(ctx); err != nil {
+	if op != nil && active(op.Phase) {
+		return v
+	}
+	v.ManagedPending, err = m.managedStatus(ctx, mode)
+	if err != nil {
 		v.UnsupportedReason = err.Error()
 	}
-	v.CanUpgrade = v.Available && v.CheckError == "" && v.UnsupportedReason == "" && (op == nil || !active(op.Phase))
+	v.CanUpgrade = v.Available && v.CheckError == "" && err == nil && !v.ManagedPending
 	return v
 }
+
 func (m *Manager) Snapshot() View {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := m.reconcile(false); err != nil {
-		m.logger.Debug("update recovery deferred", "error", err)
+	// A busy transaction already owns the journal. Pollers can still read
+	// its last atomic replacement without waiting for the writer.
+	if m.transaction.TryLock() {
+		err := m.reconcile(false)
+		m.transaction.Unlock()
+		if err != nil {
+			m.logger.Debug("update recovery deferred", "error", err)
+		}
 	}
-	return m.snapshotLocked()
+	return m.snapshot(context.Background(), probePoll)
 }
+
 func (m *Manager) Check(ctx context.Context) (View, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.transaction.Lock()
+	defer m.transaction.Unlock()
 	lock, err := acquire(filepath.Join(m.root, "update.lock"))
 	if err != nil {
-		return m.view, err
+		return m.currentView(), err
 	}
 	defer lock.Close()
 	op, err := m.read()
 	if err != nil {
-		return m.view, err
+		return m.currentView(), err
 	}
 	if op != nil && active(op.Phase) {
-		return m.view, fmt.Errorf("%w: upgrade recovery required", ErrConflict)
+		return m.currentView(), fmt.Errorf("%w: upgrade recovery required", ErrConflict)
 	}
 	err = m.check(ctx)
-	return m.snapshotLocked(), err
+	return m.snapshot(ctx, probeCheck), err
 }
+
 func (m *Manager) check(ctx context.Context) error {
 	// Resolving a release requires four sequential metadata requests. Allow
 	// enough time for a slow but healthy origin while honoring caller cancellation.
-	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, releaseCheckTimeout)
 	defer cancel()
 	r, err := m.releases.Latest(ctx, m.osName, m.arch)
 	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	m.view.CheckedAt = &now
 	if err == nil {
 		var n int
@@ -387,8 +419,8 @@ func (m *Manager) check(ctx context.Context) error {
 
 // Start reserves the transaction. The caller must invoke activate only after flushing HTTP 202.
 func (m *Manager) Start(ctx context.Context, target string) (Operation, func(), error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.transaction.Lock()
+	defer m.transaction.Unlock()
 	lock, err := acquire(filepath.Join(m.root, "update.lock"))
 	if err != nil {
 		return Operation{}, nil, err
@@ -401,19 +433,24 @@ func (m *Manager) Start(ctx context.Context, target string) (Operation, func(), 
 	if op != nil && active(op.Phase) {
 		return fail(fmt.Errorf("%w: upgrade recovery required", ErrConflict))
 	}
-	if m.view.CheckError != "" || m.view.Latest == nil || m.view.Latest.Version != target || !m.view.Available {
+	v := m.currentView()
+	if v.CheckError != "" || v.Latest == nil || v.Latest.Version != target || !v.Available {
 		return fail(fmt.Errorf("%w: check the latest stable release first", ErrConflict))
 	}
-	previous := *m.view.Latest
+	previous := *v.Latest
 	if err = m.check(ctx); err != nil {
 		return fail(err)
 	}
-	if !m.view.Available || *m.view.Latest != previous {
+	v = m.currentView()
+	if !v.Available || *v.Latest != previous {
 		return fail(fmt.Errorf("%w: release changed; check again", ErrConflict))
 	}
-	v := m.snapshotLocked()
-	if v.UnsupportedReason != "" {
-		return fail(fmt.Errorf("%w: %s", ErrUnsupported, v.UnsupportedReason))
+	// Never authorize an upgrade using the panel's cached result.
+	if _, err = m.managedStatus(ctx, probeUpgrade); err != nil {
+		return fail(fmt.Errorf("%w: %w", ErrUnsupported, err))
+	}
+	if err = ctx.Err(); err != nil {
+		return fail(err)
 	}
 	id, err := operationID()
 	if err != nil {

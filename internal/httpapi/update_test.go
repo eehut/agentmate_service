@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type fakeUpdates struct {
@@ -26,6 +27,17 @@ func (f *fakeUpdates) Start(_ context.Context, v string) (update.Operation, func
 	f.starts++
 	return update.Operation{ID: "job", TargetVersion: v, HealthURL: "private", OldPID: 99}, func() { f.activations++ }, f.err
 }
+
+type updateRecorder struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (w *updateRecorder) SetWriteDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return nil
+}
+
 func TestUpdateAPI(t *testing.T) {
 	for _, tc := range []struct {
 		name, method, path, body, addr, origin, host string
@@ -48,8 +60,15 @@ func TestUpdateAPI(t *testing.T) {
 				r.Host = tc.host
 			}
 			r.Header.Set("Content-Type", "application/json")
-			w := httptest.NewRecorder()
+			w := &updateRecorder{ResponseRecorder: httptest.NewRecorder()}
+			start := time.Now()
 			s.routes().ServeHTTP(w, r)
+			if (tc.name == "check" || tc.name == "upgrade") && w.deadline.Sub(start) < 60*time.Second {
+				t.Fatal("update write deadline cannot cover release and login-task checks")
+			}
+			if (tc.method == "GET" || tc.want == 403) && !w.deadline.IsZero() {
+				t.Fatal("extended deadline on a status or unauthorized request")
+			}
 			if w.Code != tc.want {
 				t.Fatalf("code=%d body=%s", w.Code, w.Body.String())
 			}

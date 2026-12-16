@@ -42,7 +42,8 @@ func (p *platform) script(ctx context.Context, body string) (string, error) {
 	name := f.Name()
 	defer os.Remove(name)
 	if err = securestore.Protect(name, false); err == nil {
-		_, err = f.WriteString("$ErrorActionPreference='Stop'\n" + body + "\n")
+		// Windows PowerShell needs a BOM for non-ASCII installation paths.
+		_, err = f.WriteString("\ufeff$ErrorActionPreference='Stop'\n[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n" + body + "\n")
 	}
 	if err == nil {
 		err = f.Sync()
@@ -57,12 +58,27 @@ func (p *platform) script(ctx context.Context, body string) (string, error) {
 	return p.run(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", name)
 }
 func (p *platform) name() (string, error) { s, err := sid(); return "AgentMate-" + s, err }
+
+// Limit CIM work at the provider, then verify the exact installation and
+// daemon argument. Other users and one-shot CLI commands may share the name.
+func (p *platform) daemonProcesses() string {
+	return `@(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'agentmate.exe'" -Property ProcessId,ExecutablePath,CommandLine |
+		Where-Object { $_.ExecutablePath -eq ` + ps(p.target) + ` -and $_.CommandLine -match '\bdaemon\b' })`
+}
+
 func (p *platform) query(ctx context.Context) (int, string, error) {
 	name, err := p.name()
 	if err != nil {
 		return 0, "", err
 	}
-	out, err := p.script(ctx, "$t=Get-ScheduledTask -TaskName "+ps(name)+"; $items=@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq "+ps(p.target)+" -and $_.CommandLine -match '\\bdaemon\\b' }); $pidValue=0; if ($t.State -eq 'Running') { if ($items.Count -ne 1) { throw 'Cannot identify task daemon' }; $pidValue=$items[0].ProcessId }; @{execute=$t.Actions[0].Execute; pid=$pidValue} | ConvertTo-Json -Compress")
+	out, err := p.script(ctx, `$t = Get-ScheduledTask -TaskName `+ps(name)+`
+$pidValue = 0
+if ($t.State -eq 'Running') {
+	$items = `+p.daemonProcesses()+`
+	if ($items.Count -ne 1) { throw "Cannot identify task daemon (matches: $($items.Count))" }
+	$pidValue = $items[0].ProcessId
+}
+@{execute=$t.Actions[0].Execute; pid=$pidValue} | ConvertTo-Json -Compress`)
 	if err != nil {
 		return 0, "", err
 	}
@@ -92,7 +108,13 @@ func (p *platform) Stop(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_, err = p.script(ctx, "Stop-ScheduledTask -TaskName "+ps(name)+"; for($i=0;$i -lt 150;$i++){ $running=@(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq "+ps(p.target)+" -and $_.CommandLine -match '\\bdaemon\\b' }); if($running.Count -eq 0){exit 0}; Start-Sleep -Milliseconds 100 }; throw 'Daemon did not stop'")
+	_, err = p.script(ctx, `Stop-ScheduledTask -TaskName `+ps(name)+`
+for ($i = 0; $i -lt 150; $i++) {
+	$running = `+p.daemonProcesses()+`
+	if ($running.Count -eq 0) { exit 0 }
+	Start-Sleep -Milliseconds 100
+}
+throw 'Daemon did not stop'`)
 	return err
 }
 func (p *platform) Start(ctx context.Context) error {
