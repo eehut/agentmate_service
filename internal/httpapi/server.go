@@ -23,6 +23,7 @@ import (
 	"agentmate/internal/remote"
 	"agentmate/internal/service"
 	"agentmate/internal/sources"
+	"agentmate/internal/update"
 	"agentmate/internal/version"
 )
 
@@ -89,6 +90,7 @@ func (s *Server) routes() http.Handler {
 	}
 	mux.HandleFunc("/healthz", s.health)
 	mux.HandleFunc("GET /v1/update", s.updateStatus)
+	mux.HandleFunc("POST /v1/update/policy", s.updatePolicy)
 	mux.HandleFunc("POST /v1/update/check", s.updateAction)
 	mux.HandleFunc("POST /v1/update/upgrade", s.updateAction)
 	if s.manager != nil {
@@ -539,11 +541,11 @@ func NewUnified(local *service.Manager, manager *sources.Manager, logger *slog.L
 
 // NewPanel secures browser APIs; hooks use the separate private handler.
 func NewPanel(local *service.Manager, manager *sources.Manager, logger *slog.Logger, devices *device.Manager, relay *remote.Server, access *PanelAccess, restart func(), listen string, listenEditable bool, updates ...updateController) http.Handler {
-	return NewPanelWithPeripherals(local, manager, logger, devices, nil, relay, access, restart, listen, listenEditable, updates...)
+	return NewPanelWithPeripherals(nil, local, manager, logger, devices, nil, relay, access, restart, listen, listenEditable, updates...)
 }
 
 // NewPanelWithPeripherals adds local, read-only keyboard/mouse battery snapshots.
-func NewPanelWithPeripherals(local *service.Manager, manager *sources.Manager, logger *slog.Logger, devices *device.Manager, peripherals *peripheral.Collector, relay *remote.Server, access *PanelAccess, restart func(), listen string, listenEditable bool, updates ...updateController) http.Handler {
+func NewPanelWithPeripherals(ctx context.Context, local *service.Manager, manager *sources.Manager, logger *slog.Logger, devices *device.Manager, peripherals *peripheral.Collector, relay *remote.Server, access *PanelAccess, restart func(), listen string, listenEditable bool, updates ...updateController) http.Handler {
 	if access == nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "panel authentication unavailable", 503) })
 	}
@@ -556,6 +558,9 @@ func NewPanelWithPeripherals(local *service.Manager, manager *sources.Manager, l
 	}
 	if len(updates) > 0 {
 		s.updates = updates[0]
+	}
+	if u, ok := s.updates.(*update.Manager); ok && ctx != nil {
+		go s.automaticUpdates(ctx, u, devices)
 	}
 	return s.routes()
 }

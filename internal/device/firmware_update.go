@@ -35,7 +35,7 @@ type firmwareCheck struct {
 // firmwareView and observedDevice are called with m.mu held. GET never contacts the repository.
 func (m *Manager) firmwareView(s Status) FirmwareUpdateView {
 	v := FirmwareUpdateView{Model: s.Model, CurrentVersion: s.Firmware, CanCheck: firmware.ValidModel(s.Model) && m.firmwareReleases != nil && !m.closing}
-	if check := m.firmwareChecks[s.DeviceID]; check != nil && check.model == s.Model {
+	if check := m.firmwareChecks[s.Model]; check != nil && check.model == s.Model {
 		v.Checking = check.checking
 		v.CheckError = check.checkError
 		v.NoRelease = check.noRelease
@@ -110,7 +110,7 @@ func (m *Manager) CheckFirmware(ctx context.Context, id string) (FirmwareUpdateV
 		m.mu.Unlock()
 		return v, ErrUnsupported
 	}
-	check := m.firmwareChecks[id]
+	check := m.firmwareChecks[s.Model]
 	if check != nil && check.checking {
 		v := m.firmwareView(s)
 		m.mu.Unlock()
@@ -120,7 +120,7 @@ func (m *Manager) CheckFirmware(ctx context.Context, id string) (FirmwareUpdateV
 		m.firmwareChecks = make(map[string]*firmwareCheck)
 	}
 	check = &firmwareCheck{model: s.Model, checking: true}
-	m.firmwareChecks[id] = check
+	m.firmwareChecks[s.Model] = check
 	releases := m.firmwareReleases
 	m.mu.Unlock()
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -150,6 +150,10 @@ func (m *Manager) CheckFirmware(ctx context.Context, id string) (FirmwareUpdateV
 }
 
 func (m *Manager) UpgradeLatest(id, target string) (*UpgradeOperation, error) {
+	return m.UpgradeWhen(id, target, nil)
+}
+
+func (m *Manager) UpgradeWhen(id, target string, allowed func() bool) (*UpgradeOperation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	c := m.byID[id]
@@ -176,7 +180,7 @@ func (m *Manager) UpgradeLatest(id, target string) (*UpgradeOperation, error) {
 	m.upgrades[id] = task
 	c.jobPending = true
 	m.downloads.Add(1)
-	go c.downloadUpgrade(task, release, m.firmwareReleases)
+	go c.downloadUpgrade(task, release, m.firmwareReleases, allowed)
 	m.logger.Info("device online firmware upgrade requested", "device_id", id, "target_version", target)
 	copy := task.operation
 	return &copy, nil
@@ -184,7 +188,7 @@ func (m *Manager) UpgradeLatest(id, target string) (*UpgradeOperation, error) {
 
 // Network preparation runs separately, so the device worker keeps heartbeat and
 // session sync alive until the verified image is queued for exclusive transfer.
-func (c *connection) downloadUpgrade(task *upgradeTask, release firmware.Release, releases firmware.Releases) {
+func (c *connection) downloadUpgrade(task *upgradeTask, release firmware.Release, releases firmware.Releases, allowed func() bool) {
 	defer c.mgr.downloads.Done()
 	queued := false
 	defer func() {
@@ -204,7 +208,7 @@ func (c *connection) downloadUpgrade(task *upgradeTask, release firmware.Release
 		c.upgradeProgress(task, phase, received, err)
 		c.mgr.mu.Lock()
 		if errors.Is(err, ErrConflict) {
-			if check := c.mgr.firmwareChecks[c.status.DeviceID]; check != nil {
+			if check := c.mgr.firmwareChecks[release.Model]; check != nil {
 				check.latest = nil
 				check.checkError = err.Error()
 			}
@@ -241,6 +245,13 @@ func (c *connection) downloadUpgrade(task *upgradeTask, release firmware.Release
 		fail(errors.New("downloaded firmware identity or checksum mismatch"))
 		return
 	}
+	if allowed != nil && !allowed() {
+		c.mgr.mu.Lock()
+		task.operation.Deferred = true
+		c.mgr.mu.Unlock()
+		fail(errors.New("automatic upgrade deferred: no longer idle or enabled"))
+		return
+	}
 	m := c.mgr
 	m.mu.Lock()
 	if task.ctx.Err() != nil || m.closing || task.ble && !c.bleUpgradeAllowed() || m.byID[c.status.DeviceID] != c || m.paused[c.port] != nil || c.status.Model != release.Model || c.status.OTA == nil || len(image) > c.status.OTA.MaxImageSize || c.status.State != "online" {
@@ -265,4 +276,44 @@ func (c *connection) downloadUpgrade(task *upgradeTask, release firmware.Release
 		m.mu.Unlock()
 		fail(ErrConflict)
 	}
+}
+
+// MaintenanceBusy includes BLE commits still waiting for a boot report.
+func (m *Manager) MaintenanceBusy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closing || m.activePair != nil {
+		return true
+	}
+	for id := range m.upgrades {
+		if m.upgradeActive(id) || m.pendingBoot(id) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func firmwareNotice(v FirmwareUpdateView) string {
+	if cmp, err := firmware.Compare(v.CurrentVersion, "v3.3"); err != nil || cmp < 0 {
+		return ""
+	}
+	if v.Available && v.CheckError == "" && v.Latest != nil && len(v.Latest.Version) < 16 {
+		return v.Latest.Version
+	}
+	return "-"
+}
+
+// The connection worker serializes this optional hint with AT traffic.
+func (c *connection) syncFirmwareNotice(previous string) string {
+	v, err := c.mgr.FirmwareUpdate(c.status.DeviceID)
+	if err != nil || v.Checking {
+		return previous
+	}
+	value := firmwareNotice(v)
+	if value != "" && value != previous {
+		if _, err := c.send("AT+FWNOTICE=" + value); err != nil {
+			return previous
+		}
+	}
+	return value
 }

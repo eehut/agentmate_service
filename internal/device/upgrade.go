@@ -114,6 +114,7 @@ func (c *connection) queryOTA() error {
 }
 
 type UpgradeOperation struct {
+	Deferred      bool      `json:"deferred,omitempty"`
 	Pending       bool      `json:"pending_verification,omitempty"`
 	TargetVersion string    `json:"target_version"`
 	Phase         string    `json:"phase"`

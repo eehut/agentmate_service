@@ -134,6 +134,12 @@ func (s *Server) bluetoothPairStart(w http.ResponseWriter, r *http.Request) {
 	if !s.requireWrite(w, r) || !requireLocal(w, r) {
 		return
 	}
+	s.lifecycleWrites.Lock()
+	defer s.lifecycleWrites.Unlock()
+	if s.maintenanceBusy() {
+		http.Error(w, "maintenance in progress", 409)
+		return
+	}
 	controller, ok := s.devices.(bluetoothController)
 	if !ok {
 		http.Error(w, "Bluetooth pairing unavailable", http.StatusServiceUnavailable)

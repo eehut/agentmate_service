@@ -339,9 +339,9 @@ func serveUnified(parent context.Context, home, configPath string, cfg nodeconfi
 	}
 	var handler http.Handler
 	if updates != nil {
-		handler = httpapi.NewPanelWithPeripherals(local, manager, logger, devices, peripherals, relay, panelAccess, requestRestart, cfg.Listen, listenEditable, updates)
+		handler = httpapi.NewPanelWithPeripherals(ctx, local, manager, logger, devices, peripherals, relay, panelAccess, requestRestart, cfg.Listen, listenEditable, updates)
 	} else {
-		handler = httpapi.NewPanelWithPeripherals(local, manager, logger, devices, peripherals, relay, panelAccess, requestRestart, cfg.Listen, listenEditable)
+		handler = httpapi.NewPanelWithPeripherals(ctx, local, manager, logger, devices, peripherals, relay, panelAccess, requestRestart, cfg.Listen, listenEditable)
 	}
 	web := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: time.Minute, MaxHeaderBytes: 64 << 10}
 	defer web.Close()

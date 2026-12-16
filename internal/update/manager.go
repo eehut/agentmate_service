@@ -32,6 +32,7 @@ const releaseCheckTimeout = 45 * time.Second
 const ActionWriteTimeout = releaseCheckTimeout + commandTimeout + 10*time.Second
 
 type Operation struct {
+	Deferred        bool      `json:"deferred,omitempty"`
 	ID              string    `json:"id"`
 	TargetVersion   string    `json:"target_version"`
 	PreviousVersion string    `json:"previous_version"`
@@ -53,6 +54,7 @@ type journal struct {
 }
 
 type View struct {
+	Policy            *Policy    `json:"policy,omitempty"`
 	CurrentVersion    string     `json:"current_version"`
 	Platform          string     `json:"platform"`
 	CheckedAt         *time.Time `json:"checked_at,omitempty"`
@@ -107,6 +109,7 @@ func New(home, current, listen string, logger *slog.Logger) (*Manager, error) {
 	if err = m.reconcile(true); err != nil {
 		return nil, err
 	}
+	m.loadPolicy()
 	return m, nil
 }
 
@@ -419,6 +422,10 @@ func (m *Manager) check(ctx context.Context) error {
 
 // Start reserves the transaction. The caller must invoke activate only after flushing HTTP 202.
 func (m *Manager) Start(ctx context.Context, target string) (Operation, func(), error) {
+	return m.StartWhen(ctx, target, nil)
+}
+
+func (m *Manager) StartWhen(ctx context.Context, target string, allowed func() bool) (Operation, func(), error) {
 	m.transaction.Lock()
 	defer m.transaction.Unlock()
 	lock, err := acquire(filepath.Join(m.root, "update.lock"))
@@ -478,14 +485,18 @@ func (m *Manager) Start(ctx context.Context, target string) (Operation, func(), 
 			_ = m.write(job)
 			return
 		}
-		m.prepare(job)
+		m.prepare(job, allowed)
 	}()
 	return job, func() { once.Do(func() { close(gate) }) }, nil
 }
-func (m *Manager) prepare(op Operation) {
+func (m *Manager) prepare(op Operation, allowed func() bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	err := m.prepareFiles(ctx, &op)
+	if err == nil && allowed != nil && !allowed() {
+		op.Deferred = true
+		err = errors.New("automatic upgrade deferred: no longer idle or enabled")
+	}
 	if err == nil {
 		err = m.launch(ctx, op)
 	}

@@ -92,6 +92,10 @@ func (s *Server) restartService(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "service restart unavailable", 503)
 		return
 	}
+	if s.maintenanceBusy() {
+		http.Error(w, "maintenance in progress", 409)
+		return
+	}
 	if s.updates != nil {
 		view := s.updates.Snapshot()
 		if view.Operation != nil {

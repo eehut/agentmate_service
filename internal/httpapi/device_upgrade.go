@@ -51,6 +51,12 @@ func (s *Server) deviceUpgrade(w http.ResponseWriter, r *http.Request, id string
 			http.Error(w, parseErr.Error(), 400)
 			return
 		}
+		s.lifecycleWrites.Lock()
+		defer s.lifecycleWrites.Unlock()
+		if s.maintenanceBusy() {
+			http.Error(w, "maintenance in progress", 409)
+			return
+		}
 		operation, err = controller.Upgrade(id, image)
 	}
 	switch {

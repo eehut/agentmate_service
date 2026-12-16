@@ -290,3 +290,31 @@ func TestLivePublishedFirmwareImage(t *testing.T) {
 	}
 	t.Logf("published application validated without serial access: model=%s version=%s bytes=%d", r.Model, r.Version, len(image))
 }
+
+func TestAutoFirmwareNoticeAndIdleGuard(t *testing.T) {
+	m, c, _, release, _ := firmwareFixture(t)
+	id := c.status.DeviceID
+	v, err := m.CheckFirmware(context.Background(), id)
+	if err != nil || firmwareNotice(v) != "" {
+		t.Fatal("legacy firmware notice", v, err)
+	}
+	second := c.status
+	second.DeviceID = "other"
+	second.Firmware = "v3.3"
+	shared := m.firmwareView(second)
+	if shared.Latest == nil || shared.Available || firmwareNotice(shared) != "-" {
+		t.Fatal("model cache", shared)
+	}
+	shared.Latest.Version = "v3.4"
+	shared.Available = true
+	if firmwareNotice(shared) != "v3.4" {
+		t.Fatal("missing notice")
+	}
+	if _, err = m.UpgradeWhen(id, release.Version, func() bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	m.downloads.Wait()
+	if len(c.jobs) != 0 || c.jobPending || m.MaintenanceBusy() {
+		t.Fatal("busy session allowed transfer")
+	}
+}

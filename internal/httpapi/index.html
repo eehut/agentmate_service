@@ -461,6 +461,12 @@
         <section class="block" id="service-update" aria-labelledby="service-update-title" hidden>
           <div class="block-head"><h2 id="service-update-title">服务更新</h2></div>
           <div class="sheet"><div class="row"><div><h3 id="update-versions">正在读取版本…</h3><p class="quiet" id="update-checked"></p><p class="quiet"><a id="update-notes" target="_blank" rel="noopener noreferrer" hidden>发布说明</a></p><p class="result" id="update-result" role="status" aria-live="polite"></p><p class="quiet" id="update-operation" hidden></p></div><div class="actions"><button class="btn" id="update-check" type="button">检查更新</button><button class="btn btn-primary" id="update-upgrade" type="button" hidden>升级服务</button></div></div></div>
+          <div class="sheet" id="update-policy" hidden>
+            <label><input type="checkbox" id="auto-check"> 自动检查服务及在线设备固件（每 12 小时）</label>
+            <p><label><input type="checkbox" id="auto-service"> 闲时自动升级本机服务并重启</label></p>
+            <p class="quiet">连续空闲 10 分钟后才会安装。设备请在设备页逐台开启，升级期间保持供电和连接。关闭自动检查将暂停所有自动安装。</p>
+            <p id="policy-result" role="status"></p>
+          </div>
         </section>
         <p class="help" id="settings-unavailable">正在读取本机服务设置…</p>
       </section>
@@ -707,6 +713,18 @@
             actions.append(button);
           }
           const update = device.firmware_update;
+          if (update?.can_check && device.action_path === `/v1/devices/${device.device_id}` && updateView?.policy) {
+            const enabled = updateView.policy.devices?.includes(device.device_id) || false;
+            const button = text("button", "btn", enabled ? "关闭闲时升级" : "开启闲时升级");
+            button.type = "button";
+            button.disabled = policyBusy || (!enabled && !updateView.policy.check);
+            button.addEventListener("click", async () => {
+              if (!enabled && !confirm("连续空闲 10 分钟后自动安装官方固件并重启该设备？请保持供电和连接。")) return;
+              await setPolicy(device.device_id, !enabled);
+              renderDevices(currentDevices);
+            });
+            actions.append(button);
+          }
           if (update?.can_check) {
             const check = text("button", "btn", update.checking || deviceOperations.get(key) === "check-firmware" ? "正在检查…" : "检查固件更新");
             check.type = "button"; check.dataset.deviceId = key; check.dataset.deviceAction = "check-firmware";
@@ -1719,7 +1737,34 @@
       let updateWaiting = false;
       let updateRefreshPending = false;
       const updatePhases = {downloading:"正在下载",verifying:"正在校验",installing:"正在安装",restarting:"等待服务重启",recovering:"正在恢复旧版本",succeeded:"升级成功",rolled_back:"升级失败，已恢复旧版本",failed:"升级失败"};
+      let policyBusy = false;
+      async function setPolicy(target, enabled) {
+        if (policyBusy) return;
+        policyBusy = true;
+        renderUpdate(updateView);
+        try {
+          const response = await fetch("/v1/update/policy", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({target,enabled})});
+          if (!response.ok) throw new Error(await response.text());
+          updateView.policy = await response.json();
+          byId("policy-result").textContent = "设置已保存";
+        } catch (error) {
+          byId("policy-result").textContent = "保存失败：" + error.message;
+          if (target !== "check" && target !== "service") alert(byId("policy-result").textContent);
+        } finally {
+          policyBusy = false;
+          renderUpdate(updateView);
+        }
+      }
+      byId("auto-check").addEventListener("change", e => setPolicy("check",e.target.checked));
+      byId("auto-service").addEventListener("change", e => setPolicy("service",e.target.checked));
       function renderUpdate(data) {
+        byId("update-policy").hidden = !data.policy;
+        if (data.policy) {
+          byId("auto-check").checked = data.policy.check;
+          byId("auto-service").checked = data.policy.service;
+          byId("auto-service").disabled = !data.policy.check || policyBusy;
+          byId("auto-check").disabled = policyBusy;
+        }
         updateView = data;
         byId("service-update").hidden = false;
         const phase = data.operation?.phase;

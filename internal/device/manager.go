@@ -640,6 +640,7 @@ func (c *connection) run(ctx context.Context) {
 
 func (c *connection) serveLoop(ctx context.Context) {
 	c.verifyPendingBoot()
+	var notice string
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -682,6 +683,7 @@ func (c *connection) serveLoop(ctx context.Context) {
 					return
 				}
 				if time.Since(c.lastPing) >= 10*time.Second {
+					notice = c.syncFirmwareNotice(notice)
 					if err := c.ping(); err != nil {
 						c.pingFailures++
 						c.mgr.logger.Debug("device heartbeat failed", "device_id", c.status.DeviceID, "failures", c.pingFailures, "error", err)

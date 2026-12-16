@@ -72,6 +72,12 @@ func (s *Server) deviceFirmwareUpdate(w http.ResponseWriter, r *http.Request, id
 		http.Error(w, "target_version is required", 400)
 		return
 	}
+	s.lifecycleWrites.Lock()
+	defer s.lifecycleWrites.Unlock()
+	if s.maintenanceBusy() {
+		http.Error(w, "maintenance in progress", 409)
+		return
+	}
 	op, err := controller.UpgradeLatest(id, input.TargetVersion)
 	if err != nil {
 		writeFirmwareError(w, err)

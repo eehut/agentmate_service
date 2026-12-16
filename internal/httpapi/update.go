@@ -86,6 +86,10 @@ func (s *Server) updateAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "target_version is required", 400)
 		return
 	}
+	if s.maintenanceBusy() {
+		http.Error(w, "maintenance in progress", 409)
+		return
+	}
 	op, activate, err := s.updates.Start(r.Context(), input.TargetVersion)
 	if err != nil {
 		code := 502
