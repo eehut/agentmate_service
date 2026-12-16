@@ -139,6 +139,10 @@ func (c *atClient) doCommand(line string, timeout time.Duration) ([]string, erro
 		if err != nil {
 			return nil, err
 		}
+		if c.ble != nil && strings.HasPrefix(response, "+OTAACK:") {
+			// A retried DATA block may leave a duplicate ACK before END or ABORT.
+			continue
+		}
 		if response == "" || response == line || strings.HasPrefix(response, "+LOG:") {
 			continue
 		}

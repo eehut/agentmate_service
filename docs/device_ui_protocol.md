@@ -160,3 +160,15 @@ COMMIT 响应丢失时仍等待设备重启，35 秒后重新 HELLO，越过设�
 名称截断到最多 24 UTF-8 字节并按 URL 路径编码，未知为 -。选项或读数变化立即同步，相同快照每分钟续发，新 SYNC 后强制重发。
 设备两档分界为 30% 和 60%，0% 为有效低电量，断开不下发旧读数。没有选择或所有读数未知时跳过待机电量页。
 旧固件查询不支持时不再发送新命令，服务和原会话投影仍正常工作。
+
+## BLE1 蓝牙固件升级
+
+控制命令使用带响应写入。macOS 上，仅固件 DATA 分片在外设支持、分片长度合规且 CoreBluetooth 有发送额度时使用无响应写入，否则使用带响应写入。每个 512 字节块仍需等待设备写入后的加密确认。若确认超时，本次升级后续分片全部改为带响应写入。
+
+接口沿用 `POST /v1/devices/{id}/upgrade`（本地）、`update/upgrade`（官方）和 `cancel-upgrade`。本地上传按镜像描述符读取版本和 ELF 摘要，在线升级继续复核发布元数据和下载哈希。两个入口均检查当前连接和容量。通过蓝牙只能安装 v3.2 及以上目标。面板的本地入口读取 `ota.ble_block`，在线入口读取 `firmware_update.can_upgrade`。仅查询到 XMODEM 能力时提示先通过串口安装基础固件。
+
+BLE 连接先完成认证和会话加密。服务在原 `AT+OTA?` 外单独查询 `AT+OTACAP?`，要求 BLE1、块长 512、相同槽容量和有效的写入限制。分片写入上限取设备报告与本机写限的较小值。DATA 帧为 A5 01、8 字节传输 ID、4 字节偏移、2 字节长度（均小端）及原始固件块，通过现有 GCM 帧加密和分片。仅按对应 ID 的 ACK 推进进度。确认超时只重发整块，最多两次，每次重新加密。部分分片写失败时关闭连接，设备释放接收状态。目标设备在准备至提交期间独占传输，不可被有线连接抢占、暂停、重新配对或解除绑定。
+
+服务核对 OTAEND 的 READY 后，在配对存储旁以私有权限保存 `devices.json.ota`，其中仅含待确认设备、型号、目标版本、目标槽、ELF 摘要和开始时间。进入 committing 后不再接受取消。重启断开不会清除任务，重新认证的 BLE 连接或已选串口可用 `AT+OTARUN?` 确认运行槽、VALID 与 ELF 摘要，并核对设备身份和版本。90 秒后仍无结果进入 `unconfirmed`，保留 `upgrade.pending_verification`，重连后继续核验。确认前阻止再次升级。管理员可以同源 POST `/v1/devices/{id}/dismiss-verification` 主动结束未确认核验，不会重新提交或将结果标为成功。
+
+回归可运行 `go test ./internal/device -run TestEncryptedBLEUpgrade` 和 `node tests/monitor_ui_test.cjs`。实机测试会写入指定设备，仅在准备好测试镜像并停止占用连接的服务后，设置 `AGENTMATE_TEST_BLE_OTA_ID`（已配对的完整设备 ID）及 `AGENTMATE_TEST_BLE_OTA_IMAGE`（应用文件绝对路径）。需要先验证传输中取消和从头重试时，额外设置 `AGENTMATE_TEST_BLE_OTA_CANCEL=1`。运行 `go test ./internal/device -run '^TestHardwareBLEOTA$' -count=1 -timeout=17m -v`。

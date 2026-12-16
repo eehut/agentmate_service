@@ -110,7 +110,11 @@ func (s *bleSession) writeLine(line string, deadline time.Time) error {
 	if time.Now().After(deadline) {
 		return errors.New("AT write timeout")
 	}
-	chunks, err := s.cipher.packChunks([]byte(line+"\r\n"), s.link.MaxWriteLen())
+	return s.writeFrame([]byte(line+"\r\n"), s.link.MaxWriteLen(), deadline, s.link.WriteChunk)
+}
+
+func (s *bleSession) writeFrame(plain []byte, limit int, deadline time.Time, write func([]byte) error) error {
+	chunks, err := s.cipher.packChunks(plain, limit)
 	if err != nil {
 		return fmt.Errorf("encode BLE AT frame: %w", err)
 	}
@@ -118,7 +122,7 @@ func (s *bleSession) writeLine(line string, deadline time.Time) error {
 		if time.Now().After(deadline) {
 			return errors.New("AT write timeout")
 		}
-		if err := s.link.WriteChunk(chunk); err != nil {
+		if err := write(chunk); err != nil {
 			return fmt.Errorf("write BLE AT chunk: %w", err)
 		}
 	}
@@ -159,7 +163,7 @@ func (s *bleSession) readLine(deadline time.Time) (string, error) {
 			return line, nil
 		}
 		if !time.Now().Before(deadline) {
-			return "", errors.New("AT response timeout")
+			return "", errBLETimeout
 		}
 		chunk, err := s.link.ReadNotification(deadline)
 		if err != nil {

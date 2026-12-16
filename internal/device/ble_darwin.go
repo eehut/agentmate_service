@@ -14,8 +14,8 @@ int am_ble_central_set_scan(void *handle, int active);
 char *am_ble_central_discoveries_json(void *handle);
 
 void *am_ble_connect(void *central_handle, const char *uuid_str, int timeout_ms, char **err_out);
-int am_ble_link_max_write(void *link_handle);
-int am_ble_link_write(void *link_handle, const void *data, int len, int timeout_ms, char **err_out);
+int am_ble_link_max_write(void *link_handle, int allow_fast);
+int am_ble_link_write(void *link_handle, const void *data, int len, int timeout_ms, int allow_fast, char **err_out);
 int am_ble_link_read(void *link_handle, void *buf, int buf_cap, int timeout_ms);
 void am_ble_link_close(void *link_handle);
 void am_ble_link_release(void *link_handle);
@@ -195,6 +195,14 @@ type darwinBLELink struct {
 }
 
 func (l *darwinBLELink) MaxWriteLen() int {
+	return l.maxWriteLen(0)
+}
+
+func (l *darwinBLELink) maxOTAWriteLen() int {
+	return l.maxWriteLen(1)
+}
+
+func (l *darwinBLELink) maxWriteLen(fast C.int) int {
 	l.mu.Lock()
 	if l.closed || l.handle == nil {
 		l.mu.Unlock()
@@ -204,10 +212,18 @@ func (l *darwinBLELink) MaxWriteLen() int {
 	l.releaseWg.Add(1)
 	l.mu.Unlock()
 	defer l.releaseWg.Done()
-	return int(C.am_ble_link_max_write(h))
+	return int(C.am_ble_link_max_write(h, fast))
 }
 
 func (l *darwinBLELink) WriteChunk(chunk []byte) error {
+	return l.writeChunk(chunk, 0)
+}
+
+func (l *darwinBLELink) writeOTAChunk(chunk []byte) error {
+	return l.writeChunk(chunk, 1)
+}
+
+func (l *darwinBLELink) writeChunk(chunk []byte, fast C.int) error {
 	if len(chunk) == 0 {
 		return nil
 	}
@@ -222,7 +238,7 @@ func (l *darwinBLELink) WriteChunk(chunk []byte) error {
 	defer l.releaseWg.Done()
 
 	var cErr *C.char
-	rc := C.am_ble_link_write(h, unsafe.Pointer(&chunk[0]), C.int(len(chunk)), 3000, &cErr)
+	rc := C.am_ble_link_write(h, unsafe.Pointer(&chunk[0]), C.int(len(chunk)), 3000, fast, &cErr)
 	if rc != 0 {
 		msg := "BLE GATT write failed"
 		if cErr != nil {

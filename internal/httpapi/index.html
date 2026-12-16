@@ -531,7 +531,7 @@
     <p id="firmware-dialog-device"></p>
     <form id="firmware-form">
       <label class="field">选择应用固件（.bin）<input id="firmware-file" type="file" accept=".bin" required></label>
-      <p class="quiet">仅支持 AgentMate ESP32-C3 应用镜像，不能使用完整烧录包。升级会暂停该设备同步并重启设备，请保持 USB 连接。</p>
+      <p class="quiet">仅支持 AgentMate ESP32-C3 应用镜像，不能使用完整烧录包。升级期间该设备会暂停同步并重启，请保持供电。</p>
       <p class="quiet" id="firmware-selection"></p>
       <button class="btn btn-primary" id="firmware-upload" type="submit" disabled>上传并升级</button>
     </form>
@@ -640,19 +640,26 @@
       const firmwareFile = byId("firmware-file");
       let selectedFirmware = null;
       let firmwareSelectionRevision = 0;
+      function firmwareReady(device) {
+        return device?.state === "online" && device.ota && !device.upgrade?.pending_verification &&
+          (device.transport !== "ble" || (device.paired && device.ota.ble_block === 512 && ["IDLE", "FAILED"].includes(device.ota.state)));
+      }
+      function upgradeNotice(device) {
+        return device.transport === "ble" ? "将通过蓝牙升级，请保持供电和蓝牙连接。中途断开需重新上传。" : "将通过串口升级，请保持 USB 连接。";
+      }
       function updateFirmwareControls() {
         if (!firmwareDialog.open) return;
         const key = firmwareDialog.dataset.deviceId;
         const device = currentDevices.find(item => (item.key || item.device_id) === key);
         const busy = deviceOperations.has(key);
-        const ready = device?.state === "online" && device.ota;
+        const ready = firmwareReady(device);
         const fits = selectedFirmware && selectedFirmware.image.byteLength <= (device?.ota?.max_image_size || 0);
         firmwareFile.disabled = busy;
         byId("firmware-upload").disabled = busy || !ready || !fits || !selectedFirmware || selectedFirmware.key !== key;
         byId("firmware-upload").textContent = busy ? "正在上传…" : "上传并升级";
-        byId("firmware-dialog-device").textContent = `${device?.model || "AgentMate"} · ${key.slice(-8)} · ${deviceStates[device?.state] || "设备未连接"} · 当前固件 ${device?.firmware || "未知"}`;
+        byId("firmware-dialog-device").textContent = `${device?.model || "AgentMate"} · ${key.slice(-8)} · ${deviceStates[device?.state] || "设备未连接"} · 当前固件 ${device?.firmware || "未知"} · ${device?.transport === "ble" ? "蓝牙" : "USB"}`;
       }
-      const firmwarePhases = {checking_release:"正在确认发布版本",downloading:"正在下载固件",verifying_download:"正在校验下载",queued:"等待升级",preparing:"正在准备备用槽",transferring:"正在传输",verifying:"正在校验镜像",committing:"正在提交",restarting:"等待设备重启与自检",succeeded:"升级成功",failed:"升级失败",cancelled:"已取消"};
+      const firmwarePhases = {unconfirmed:"升级结果待确认",checking_release:"正在确认发布版本",downloading:"正在下载固件",verifying_download:"正在校验下载",queued:"等待升级",preparing:"正在准备备用槽",transferring:"正在传输",verifying:"正在校验镜像",committing:"正在提交",restarting:"等待设备重启与自检",succeeded:"升级成功",failed:"升级失败",cancelled:"已取消"};
       function renderDevices(devices) {
         currentDevices = devices;
         updateFirmwareControls();
@@ -723,19 +730,24 @@
             const op = device.upgrade;
             const percent = op.size ? Math.floor(op.received * 100 / op.size) : 0;
             content.append(text("p", "quiet", `${firmwarePhases[op.phase] || op.phase} · ${op.target_version} · ${percent}%${op.error ? ` · ${op.error}` : ""}`));
+            if (op.phase === "unconfirmed" && op.pending_verification) {
+              const dismiss = text("button", "btn", "结束核验");
+              dismiss.type = "button"; dismiss.dataset.deviceId = key; dismiss.dataset.deviceAction = "dismiss-verification";
+              actions.append(dismiss);
+            }
             if (device.state === "upgrading" && !["committing", "restarting"].includes(op.phase)) {
               const cancel = text("button", "btn", "取消升级");
               cancel.type = "button"; cancel.dataset.deviceId = key; cancel.dataset.deviceAction = "cancel-upgrade";
               cancel.disabled = deviceOperations.has(key); actions.append(cancel);
             }
           }
-          if (device.state === "online" && isBLE) {
-            content.append(text("p", "quiet", "蓝牙连接下暂不支持固件升级；请连接 USB 数据线后升级。"));
-          } else if (device.state === "online" && device.ota) {
+          if (device.state === "online" && isBLE && !device.ota?.ble_block) {
+            content.append(text("p", "quiet", "当前固件未提供蓝牙升级能力，请先通过 USB 安装支持蓝牙升级的固件。"));
+          } else if (firmwareReady(device)) {
             const button = text("button", "btn", "本地文件升级");
             button.type = "button"; button.dataset.deviceId = key; button.dataset.firmwareSelect = "true";
             button.disabled = deviceOperations.has(key); actions.append(button);
-          } else if (device.state === "online") {
+          } else if (device.state === "online" && !device.ota) {
             content.append(text("p", "quiet", "串口升级不可用；需先烧录带 OTA 与回滚 bootloader 的基础固件。"));
           }
           if (device.state === "released") content.append(text("p", "quiet", "串口已释放。烧录完成后可点击“重新连接”，或拔出再插入；服务重启后恢复自动连接。"));
@@ -1079,7 +1091,7 @@
         const device = currentDevices.find(item => (item.key || item.device_id) === button.dataset.deviceId);
         if (!device || deviceOperations.has(button.dataset.deviceId)) return;
         if (button.dataset.firmwareSelect) {
-          if (device.state !== "online" || !device.ota) return;
+          if (!firmwareReady(device)) return;
           firmwareSelectionRevision++;
           selectedFirmware = null;
           firmwareFile.value = "";
@@ -1096,7 +1108,7 @@
           const update = device.firmware_update;
           if (action === "online-upgrade") {
             if (!update?.can_upgrade || !update.latest) return;
-            if (!confirm(`下载并将设备 ${device.device_id.slice(-8)} 从 ${device.firmware} 升级到 ${update.latest.version}？服务会校验固件并通过串口升级，设备将重启。请保持 USB 连接。`)) return;
+            if (!confirm(`下载并将设备 ${device.device_id.slice(-8)} 从 ${device.firmware} 升级到 ${update.latest.version}？设备将重启。${upgradeNotice(device)}`)) return;
           }
           deviceOperations.set(key, action); deviceMessages.delete(key); renderDevices(currentDevices);
           const suffix = action === "check-firmware" ? "check" : "upgrade";
@@ -1114,6 +1126,7 @@
           return;
         }
         if (action) {
+          if (action === "dismiss-verification" && !confirm("结束核验后将保留未确认结果，不会重新发送固件。确定继续？")) return;
           if (action === "unpair" && !confirm(`确定解除设备 ${device.device_id.slice(-8)} 的蓝牙绑定？`)) return;
           const key = button.dataset.deviceId;
           deviceOperations.set(key, action);
@@ -1182,6 +1195,11 @@
             byId("firmware-result").textContent = "文件不是有效的 AgentMate ESP32-C3 应用镜像。";
             return;
           }
+          const [major, minor] = field(48).split(".").map(Number);
+          if (device.transport === "ble" && (major < 3 || (major === 3 && minor < 2))) {
+            byId("firmware-result").textContent = "蓝牙升级仅支持 v3.2 及以上镜像，请通过 USB 安装旧版本。";
+            return;
+          }
           selectedFirmware = {key, image, target:`v${field(48)}`};
           byId("firmware-selection").textContent = `${file.name} · 目标版本 ${selectedFirmware.target} · ${image.byteLength} 字节`;
           byId("firmware-result").textContent = "已选择固件，点击“上传并升级”继续。允许同版本重刷及降级。";
@@ -1197,11 +1215,11 @@
         const key = firmwareDialog.dataset.deviceId;
         const device = currentDevices.find(item => (item.key || item.device_id) === key);
         if (!firmware || firmware.key !== key || deviceOperations.has(key)) return;
-        if (device?.state !== "online" || !device.ota || firmware.image.byteLength > device.ota.max_image_size) {
+        if (!firmwareReady(device) || firmware.image.byteLength > device.ota.max_image_size) {
           byId("firmware-result").textContent = "设备当前不可升级，请等待设备上线并确认容量。";
           updateFirmwareControls(); return;
         }
-        if (!confirm(`将设备 ${device.device_id.slice(-8)} 从 ${device.firmware || "未知版本"} 升级到 ${firmware.target}？允许同版本重刷及降级。升级会暂停该设备同步并重启设备，设置保留。请保持 USB 连接。`)) return;
+        if (!confirm(`将设备 ${device.device_id.slice(-8)} 从 ${device.firmware || "未知版本"} 升级到 ${firmware.target}？允许同版本重刷及降级。升级会暂停该设备同步并重启设备，设置保留。${upgradeNotice(device)}`)) return;
         deviceOperations.set(key, "upgrade"); deviceMessages.delete(key); renderDevices(currentDevices);
         byId("firmware-result").textContent = "正在上传固件…";
         try {

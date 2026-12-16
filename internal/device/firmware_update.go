@@ -55,10 +55,14 @@ func (m *Manager) firmwareView(s Status) FirmwareUpdateView {
 		v.UnsupportedReason = "firmware releases unavailable for this device model"
 	case !firmware.ValidVersion(s.Firmware):
 		v.UnsupportedReason = "current device firmware version is not supported"
-	case s.Transport == string(TransportBLE):
+	case s.Transport == string(TransportBLE) && (s.OTA == nil || s.OTA.BLEBlock == 0 || !s.Paired):
 		v.UnsupportedReason = "connect via USB serial cable to upgrade device firmware"
+	case s.Transport == string(TransportBLE) && (s.OTA.State != "IDLE" && s.OTA.State != "FAILED" || v.Latest != nil && !bleTarget(v.Latest.Version)):
+		v.UnsupportedReason = "Bluetooth upgrade requires an idle receiver and a BLE-compatible image"
 	case s.OTA == nil:
 		v.UnsupportedReason = "device requires a base firmware with serial OTA support"
+	case m.pendingBoot(s.DeviceID) != nil:
+		v.UnsupportedReason = "waiting for boot verification"
 	case s.State != "online" || m.upgradeActive(s.DeviceID):
 		v.UnsupportedReason = "device is offline or busy"
 	case v.Latest != nil && v.Latest.Size > s.OTA.MaxImageSize:
@@ -152,11 +156,11 @@ func (m *Manager) UpgradeLatest(id, target string) (*UpgradeOperation, error) {
 	if c == nil {
 		return nil, ErrOffline
 	}
-	if m.closing || c.ctx.Err() != nil || m.paused[c.port] != nil || c.jobPending || m.upgradeActive(id) {
+	if m.closing || m.pendingBoot(id) != nil || c.ctx.Err() != nil || m.paused[c.port] != nil || c.jobPending || m.upgradeActive(id) {
 		return nil, ErrConflict
 	}
 	v := m.firmwareView(c.status)
-	if c.status.OTA == nil || m.firmwareReleases == nil {
+	if c.status.OTA == nil || m.firmwareReleases == nil || c.transportKind() == TransportBLE && (!c.bleUpgradeAllowed() || !bleTarget(target)) {
 		return nil, ErrUnsupported
 	}
 	if !v.CanUpgrade || v.Latest == nil || target != v.Latest.Version {
@@ -165,7 +169,7 @@ func (m *Manager) UpgradeLatest(id, target string) (*UpgradeOperation, error) {
 	release := *v.Latest
 	ctx, cancel := context.WithCancel(c.ctx)
 	now := time.Now()
-	task := &upgradeTask{ctx: ctx, cancel: cancel, operation: UpgradeOperation{TargetVersion: release.Version, Phase: "checking_release", Size: release.Size, StartedAt: now, UpdatedAt: now}}
+	task := &upgradeTask{ble: c.transportKind() == TransportBLE, ctx: ctx, cancel: cancel, operation: UpgradeOperation{TargetVersion: release.Version, Phase: "checking_release", Size: release.Size, StartedAt: now, UpdatedAt: now}}
 	if m.upgrades == nil {
 		m.upgrades = make(map[string]*upgradeTask)
 	}
@@ -179,7 +183,7 @@ func (m *Manager) UpgradeLatest(id, target string) (*UpgradeOperation, error) {
 }
 
 // Network preparation runs separately, so the device worker keeps heartbeat and
-// session sync alive until the verified image is queued for exclusive serial transfer.
+// session sync alive until the verified image is queued for exclusive transfer.
 func (c *connection) downloadUpgrade(task *upgradeTask, release firmware.Release, releases firmware.Releases) {
 	defer c.mgr.downloads.Done()
 	queued := false
@@ -239,7 +243,7 @@ func (c *connection) downloadUpgrade(task *upgradeTask, release firmware.Release
 	}
 	m := c.mgr
 	m.mu.Lock()
-	if task.ctx.Err() != nil || m.closing || m.byID[c.status.DeviceID] != c || m.paused[c.port] != nil || c.status.Model != release.Model || c.status.OTA == nil || len(image) > c.status.OTA.MaxImageSize || c.status.State != "online" {
+	if task.ctx.Err() != nil || m.closing || task.ble && !c.bleUpgradeAllowed() || m.byID[c.status.DeviceID] != c || m.paused[c.port] != nil || c.status.Model != release.Model || c.status.OTA == nil || len(image) > c.status.OTA.MaxImageSize || c.status.State != "online" {
 		m.mu.Unlock()
 		fail(ErrConflict)
 		return

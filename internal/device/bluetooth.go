@@ -88,6 +88,10 @@ func (m *Manager) ConfigureBluetooth(serverID, storePath string, enabled bool, c
 		central = unsupportedBLECentral{}
 	}
 	m.mu.Lock()
+	if err := m.loadBoots(storePath); err != nil {
+		m.mu.Unlock()
+		return err
+	}
 	m.serverID = serverID
 	m.paired = store
 	m.bleEnabled = enabled
@@ -98,6 +102,14 @@ func (m *Manager) ConfigureBluetooth(serverID, storePath string, enabled bool, c
 
 func (m *Manager) SetBluetoothEnabled(ctx context.Context, enabled bool) error {
 	m.mu.Lock()
+	if !enabled {
+		for id := range m.upgrades {
+			if m.bleUpgradeActive(id) {
+				m.mu.Unlock()
+				return ErrConflict
+			}
+		}
+	}
 	m.bleEnabled = enabled
 	var stopping []*connection
 	var pairClient *atClient
@@ -425,6 +437,10 @@ func (m *Manager) StartBLEPairing(ctx context.Context, bleIdentifier string) (*P
 		m.mu.Unlock()
 		return nil, errors.New("server identity unavailable for pairing")
 	}
+	if rec, ok := m.paired.FindByBLEIdentifier(bleIdentifier); ok && (m.bleUpgradeActive(rec.DeviceID) || m.pendingBoot(rec.DeviceID) != nil) {
+		m.mu.Unlock()
+		return nil, ErrConflict
+	}
 	// Cancel any existing background BLE worker or prior pairing attempt on this peripheral.
 	var oldPair *blePairingSession
 	if m.activePair != nil {
@@ -726,6 +742,10 @@ func (m *Manager) Unpair(ctx context.Context, deviceID string) error {
 		return ErrNotFound
 	}
 	m.mu.Lock()
+	if m.bleUpgradeActive(deviceID) || m.pendingBoot(deviceID) != nil {
+		m.mu.Unlock()
+		return ErrConflict
+	}
 	store := m.paired
 	delete(m.blePaused, deviceID)
 	var bleConn *connection

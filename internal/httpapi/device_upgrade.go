@@ -57,7 +57,7 @@ func (s *Server) deviceUpgrade(w http.ResponseWriter, r *http.Request, id string
 	case errors.Is(err, device.ErrOffline):
 		http.Error(w, err.Error(), 503)
 	case errors.Is(err, device.ErrUnsupported):
-		http.Error(w, "device requires a base firmware with serial OTA support", 422)
+		http.Error(w, "OTA unavailable on this connection or image; use USB for older firmware", 422)
 	case errors.Is(err, device.ErrConflict):
 		http.Error(w, err.Error(), 409)
 	case err != nil:

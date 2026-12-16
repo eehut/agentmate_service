@@ -155,7 +155,7 @@ func (s *Server) deviceList(w http.ResponseWriter, r *http.Request) {
 				CanConfigure:   d.State == "online",
 				CanEject:       canEject,
 				CanReconnect:   d.State == "released",
-				CanUnpair:      d.Paired && localReq,
+				CanUnpair:      d.Paired && localReq && d.State != "upgrading" && (d.Upgrade == nil || !d.Upgrade.Pending),
 				ActionPath:     "/v1/devices/" + d.DeviceID,
 				Key:            d.DeviceID,
 			})
@@ -217,6 +217,14 @@ func (s *Server) deviceAction(w http.ResponseWriter, r *http.Request) {
 		return
 	case len(parts) == 3 && parts[1] == "update" && (parts[2] == "check" || parts[2] == "upgrade"):
 		s.deviceFirmwareUpdate(w, r, id, parts[2])
+		return
+	case len(parts) == 2 && parts[1] == "dismiss-verification" && r.Method == http.MethodPost:
+		controller, ok := s.devices.(interface{ DismissVerification(string) error })
+		if !ok || controller.DismissVerification(id) != nil {
+			http.Error(w, "no outstanding verification", http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
 		return
 	case len(parts) == 2 && (parts[1] == "upgrade" || parts[1] == "cancel-upgrade"):
 		s.deviceUpgrade(w, r, id, parts[1] == "cancel-upgrade")

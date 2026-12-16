@@ -50,6 +50,8 @@ func ParseFirmware(image []byte) (*Firmware, error) {
 }
 
 type OTAStatus struct {
+	BLEBlock      int `json:"ble_block,omitempty"`
+	writeLimit    int
 	State         string `json:"state"`
 	Received      int    `json:"received"`
 	Size          int    `json:"size"`
@@ -96,6 +98,14 @@ func (c *connection) queryOTA() error {
 	if err != nil {
 		return err
 	}
+	if c.transportKind() == TransportBLE {
+		lines, capErr := c.send("AT+OTACAP?")
+		if capErr == nil {
+			o.parseBLECapability(lines)
+		} else if !optionalUnsupported(capErr) {
+			return capErr
+		}
+	}
 	c.mgr.mu.Lock()
 	c.status.OTA = o
 	c.remember()
@@ -104,6 +114,7 @@ func (c *connection) queryOTA() error {
 }
 
 type UpgradeOperation struct {
+	Pending       bool      `json:"pending_verification,omitempty"`
 	TargetVersion string    `json:"target_version"`
 	Phase         string    `json:"phase"`
 	Received      int       `json:"received"`
@@ -114,6 +125,8 @@ type UpgradeOperation struct {
 }
 
 type upgradeTask struct {
+	ble       bool
+	pending   *pendingBoot
 	operation UpgradeOperation // Protected by Manager.mu.
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -125,7 +138,7 @@ func (m *Manager) upgradeActive(id string) bool {
 		return false
 	}
 	switch t.operation.Phase {
-	case "succeeded", "failed", "cancelled":
+	case "succeeded", "failed", "cancelled", "unconfirmed":
 		return false
 	}
 	return true
@@ -140,6 +153,7 @@ func (m *Manager) upgradeStatus(s Status) Status {
 	}
 	if t := m.upgrades[s.DeviceID]; t != nil {
 		copy := t.operation
+		copy.Pending = t.pending != nil
 		s.Upgrade = &copy
 		if m.upgradeActive(s.DeviceID) {
 			s.State = "upgrading"
@@ -160,9 +174,11 @@ func (m *Manager) Upgrade(id string, image []byte) (*UpgradeOperation, error) {
 		return nil, ErrOffline
 	}
 	if c.transportKind() == TransportBLE {
-		return nil, ErrUnsupported
+		if !c.bleUpgradeAllowed() || !bleTarget(firmware.Version) {
+			return nil, ErrUnsupported
+		}
 	}
-	if m.paused[c.port] != nil || c.jobPending || c.status.State != "online" || m.upgradeActive(id) {
+	if m.closing || m.pendingBoot(id) != nil || m.paused[c.port] != nil || c.jobPending || c.status.State != "online" || m.upgradeActive(id) {
 		return nil, ErrConflict
 	}
 	if c.status.OTA == nil {
@@ -176,7 +192,7 @@ func (m *Manager) Upgrade(id string, image []byte) (*UpgradeOperation, error) {
 	}
 	ctx, cancel := context.WithCancel(c.ctx)
 	now := time.Now()
-	task := &upgradeTask{ctx: ctx, cancel: cancel, operation: UpgradeOperation{TargetVersion: firmware.Version, Phase: "queued", Size: len(firmware.Image), StartedAt: now, UpdatedAt: now}}
+	task := &upgradeTask{ble: c.transportKind() == TransportBLE, ctx: ctx, cancel: cancel, operation: UpgradeOperation{TargetVersion: firmware.Version, Phase: "queued", Size: len(firmware.Image), StartedAt: now, UpdatedAt: now}}
 	select {
 	case c.jobs <- job{kind: "upgrade", firmware: firmware, upgrade: task}:
 		if m.upgrades == nil {
@@ -229,7 +245,12 @@ func (c *connection) runUpgrade(f *Firmware, t *upgradeTask) {
 	// the receiver's own cleanup; it must never resume heartbeat writes into XMODEM.
 	phase := "failed"
 	result := c.performUpgrade(f, t)
-	if result != nil && t.ctx.Err() != nil {
+	if errors.Is(result, errAwaitingBoot) {
+		// Re-discovery owns verification. End the old worker, even if COMMIT lost its reply.
+		c.cancel()
+		return
+	}
+	if result != nil && t.ctx.Err() != nil && !t.ble {
 		result = t.ctx.Err()
 	}
 	if result == nil {
@@ -258,6 +279,9 @@ func (c *connection) performUpgrade(f *Firmware, t *upgradeTask) error {
 	c.mgr.mu.Unlock()
 	if err := t.ctx.Err(); err != nil {
 		return err
+	}
+	if c.transportKind() == TransportBLE {
+		return c.performBLEUpgrade(f, t, o)
 	}
 	if o.State == "READY" {
 		if _, err := c.send("AT+OTAABORT"); err != nil {

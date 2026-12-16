@@ -439,7 +439,7 @@ void *am_ble_connect(void *central_handle, const char *uuid_str, int timeout_ms,
     }
 }
 
-int am_ble_link_max_write(void *link_handle) {
+int am_ble_link_max_write(void *link_handle, int allow_fast) {
     if (!link_handle) return 20;
     @autoreleasepool {
         AMDeviceLink *link = (__bridge AMDeviceLink *)link_handle;
@@ -449,6 +449,10 @@ int am_ble_link_max_write(void *link_handle) {
         dispatch_sync(c.queue, ^{
             if (!link.closed && link.peripheral.state == CBPeripheralStateConnected) {
                 maxLen = [link.peripheral maximumWriteValueLengthForType:CBCharacteristicWriteWithResponse];
+                if (allow_fast && (link.rxChar.properties & CBCharacteristicPropertyWriteWithoutResponse)) {
+                    NSUInteger fastLen = [link.peripheral maximumWriteValueLengthForType:CBCharacteristicWriteWithoutResponse];
+                    if (fastLen >= 20) maxLen = MIN(maxLen, fastLen);
+                }
             }
         });
         if (maxLen < 20) maxLen = 20;
@@ -457,7 +461,7 @@ int am_ble_link_max_write(void *link_handle) {
     }
 }
 
-int am_ble_link_write(void *link_handle, const void *data, int len, int timeout_ms, char **err_out) {
+int am_ble_link_write(void *link_handle, const void *data, int len, int timeout_ms, int allow_fast, char **err_out) {
     if (!link_handle || !data || len <= 0) {
         if (err_out) *err_out = strdup("invalid BLE write");
         return -1;
@@ -470,6 +474,22 @@ int am_ble_link_write(void *link_handle, const void *data, int len, int timeout_
             return -1;
         }
         NSData *payload = [NSData dataWithBytes:data length:(NSUInteger)len];
+        // DATA has its own authenticated, post-flash ACK. Respect CoreBluetooth
+        // flow control and fall back to a write request when credits run out.
+        if (allow_fast) {
+            __block BOOL sent = NO;
+            dispatch_sync(c.queue, ^{
+                CBPeripheral *peer = link.peripheral;
+                if (!link.closed && peer.state == CBPeripheralStateConnected &&
+                    (link.rxChar.properties & CBCharacteristicPropertyWriteWithoutResponse) &&
+                    peer.canSendWriteWithoutResponse &&
+                    payload.length <= [peer maximumWriteValueLengthForType:CBCharacteristicWriteWithoutResponse]) {
+                    [peer writeValue:payload forCharacteristic:link.rxChar type:CBCharacteristicWriteWithoutResponse];
+                    sent = YES;
+                }
+            });
+            if (sent) return 0;
+        }
         __block BOOL started = NO;
 
         [link.cond lock];

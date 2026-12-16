@@ -130,7 +130,8 @@ type connection struct {
 	done             chan struct{}
 	clientMu         sync.Mutex
 	stopping         bool
-	closeErr         error     // Published when done closes.
+	closeErr         error // Published when done closes.
+	nextBootCheck    time.Time
 	retryAfter       time.Time // Worker-owned quarantine after an ambiguous binary failure.
 }
 
@@ -158,6 +159,7 @@ type Manager struct {
 	downloads        sync.WaitGroup
 	closing          bool
 	upgrades         map[string]*upgradeTask
+	bootPath         string
 	logger           *slog.Logger
 	sessions         SessionSource
 	usage            usageSource
@@ -430,6 +432,7 @@ func (m *Manager) Run(ctx context.Context) {
 }
 func (m *Manager) scan(ctx context.Context) {
 	defer m.scanBLE(ctx)
+	m.expireBoots()
 	present, presenceKnown := m.refreshPortPresence()
 	m.mu.Lock()
 	selected := append([]string{}, m.ports...)
@@ -581,6 +584,10 @@ func (c *connection) run(ctx context.Context) {
 	c.status.MaxUsageEntries = h.Usage
 	c.status.Transport = string(TransportSerial)
 	c.mgr.logger.Info("device discovered", "device_id", h.ID, "port", c.port, "model", h.Model, "firmware", h.Firmware, "sessions", h.Sessions)
+	if c.mgr.bleUpgradeActive(h.ID) && (c.mgr.pendingBoot(h.ID) == nil || c.mgr.byID[h.ID] != nil) {
+		c.mgr.mu.Unlock()
+		return
+	}
 	var preemptedBLE *connection
 	if other := c.mgr.byID[h.ID]; other != nil && other != c {
 		if other.transportKind() == TransportBLE {
@@ -632,6 +639,7 @@ func (c *connection) run(ctx context.Context) {
 }
 
 func (c *connection) serveLoop(ctx context.Context) {
+	c.verifyPendingBoot()
 	tick := time.NewTicker(200 * time.Millisecond)
 	defer tick.Stop()
 	for {
@@ -657,6 +665,7 @@ func (c *connection) serveLoop(ctx context.Context) {
 				}
 			}
 		case <-tick.C:
+			c.verifyPendingBoot()
 			if c.status.State == "online" {
 				if err := c.reconcile(); err != nil {
 					c.setState("degraded", err.Error())

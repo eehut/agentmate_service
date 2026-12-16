@@ -70,6 +70,7 @@ func (s *Server) bluetooth(w http.ResponseWriter, r *http.Request) {
 	defer s.sourceWrites.Unlock()
 	config := s.sources.View().Config
 	enabled := *input.Enabled
+	oldEnabled := config.BluetoothEnabled
 	config.BluetoothEnabled = &enabled
 	if err := s.sources.Update(config); err != nil {
 		s.logger.Warn("Bluetooth setting save failed", "error", err)
@@ -79,6 +80,15 @@ func (s *Server) bluetooth(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	if err := controller.SetBluetoothEnabled(ctx, enabled); err != nil {
+		if errors.Is(err, device.ErrConflict) {
+			config.BluetoothEnabled = oldEnabled
+			if err := s.sources.Update(config); err != nil {
+				http.Error(w, "could not restore Bluetooth setting", http.StatusInternalServerError)
+				return
+			}
+			http.Error(w, "Bluetooth firmware update in progress", http.StatusConflict)
+			return
+		}
 		http.Error(w, "setting saved; Bluetooth shutdown still in progress", http.StatusGatewayTimeout)
 		return
 	}
@@ -147,7 +157,7 @@ func (s *Server) bluetoothPairStart(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, device.ErrUnsupported):
 			http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		case errors.Is(err, device.ErrBLEDisabled), errors.Is(err, device.ErrPairLocked):
+		case errors.Is(err, device.ErrBLEDisabled), errors.Is(err, device.ErrPairLocked), errors.Is(err, device.ErrConflict):
 			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 			http.Error(w, "Bluetooth connection timed out", http.StatusGatewayTimeout)
@@ -242,6 +252,8 @@ func (s *Server) deviceUnpair(w http.ResponseWriter, r *http.Request, id string)
 	switch {
 	case errors.Is(err, device.ErrNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
+	case errors.Is(err, device.ErrConflict):
+		http.Error(w, err.Error(), http.StatusConflict)
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 		http.Error(w, "Bluetooth disconnect still in progress", http.StatusGatewayTimeout)
 	case err != nil:
